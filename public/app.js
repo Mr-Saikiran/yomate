@@ -227,11 +227,20 @@ function onJoined(data) {
 }
 
 function showEmpty() {
+  const box = document.createElement('div');
+  box.className = 'empty';
+  box.id = 'empty';
   const p = document.createElement('p');
-  p.className = 'empty';
-  p.id = 'empty';
-  p.textContent = 'No messages yet. Say hello, or send a photo or video.';
-  els.messages.append(p);
+  p.textContent = 'No messages yet. Say hello, or invite people by sending them this room\'s link:';
+  const code = document.createElement('code');
+  code.textContent = inviteLink(state.room);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'primary invite-now';
+  btn.textContent = 'Invite people';
+  btn.addEventListener('click', () => shareInvite(state.room));
+  box.append(p, code, document.createElement('br'), btn);
+  els.messages.append(box);
 }
 
 function addNewMessages(msgs, forceScroll = false) {
@@ -642,14 +651,43 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !els.lightbox.hidden) els.lightbox.click();
 });
 
-els.copyLink.addEventListener('click', async () => {
-  const link = `${location.origin}/#${state.room}`;
-  try {
-    await navigator.clipboard.writeText(link);
-    toast('Invite link copied');
-  } catch {
-    toast(link);
+// ---------- invites ----------
+
+function inviteLink(room) {
+  return `${location.origin}/#${room}`;
+}
+
+// On phones, open the share sheet (WhatsApp, SMS...). Elsewhere, copy the link.
+async function shareInvite(room) {
+  const url = inviteLink(room);
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  if (navigator.share && coarse) {
+    try {
+      await navigator.share({ title: `Join #${room} on Yomate`, text: `Chat with me in #${room} on Yomate`, url });
+      return;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+    }
   }
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('Invite link copied. Paste it in WhatsApp, SMS or email.');
+  } catch {
+    toast(url);
+  }
+}
+
+els.copyLink.addEventListener('click', () => shareInvite(state.room));
+
+function updateJoinLink() {
+  const room = els.joinRoom.value.trim().toLowerCase();
+  $('join-link').textContent = inviteLink(ROOM_RE.test(room) ? room : 'your-room');
+}
+els.joinRoom.addEventListener('input', updateJoinLink);
+$('join-copy').addEventListener('click', () => {
+  const room = els.joinRoom.value.trim().toLowerCase();
+  if (!ROOM_RE.test(room)) return showJoinError('Room names use a-z, 0-9, - and _ (max 32).');
+  shareInvite(room);
 });
 
 let toastTimer;
@@ -820,6 +858,7 @@ const roomFromHash = decodeURIComponent(location.hash.slice(1)).toLowerCase();
 const savedRoom = localStorage.getItem('yomate.room') || '';
 const firstRoom = ROOM_RE.test(roomFromHash) ? roomFromHash : ROOM_RE.test(savedRoom) ? savedRoom : '';
 if (firstRoom) els.joinRoom.value = firstRoom;
+updateJoinLink();
 els.joinName.value = state.user;
 if (state.user && firstRoom) {
   start(state.user, firstRoom);

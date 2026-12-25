@@ -21,15 +21,32 @@
       <h1 class="brand"><img src="/favicon.svg" alt="" width="36" height="36"> yomate</h1>
       <p class="muted">Chat with text, photos and videos. Your history is saved.</p>
       <label>Your name
-        <input id="join-name" name="name" maxlength="32" required placeholder="e.g. Sai" autocomplete="nickname">
+        <input id="join-name" name="name" maxlength="32" required placeholder="e.g. Sunny" autocomplete="nickname">
       </label>
       <label>Room
         <input id="join-room" name="room" maxlength="32" required pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,31}" placeholder="general" value="general">
       </label>
-      <p class="hint">Room names use letters, numbers, - and _. Share the link to invite people.</p>
+      <p class="hint">Room names use letters, numbers, - and _.</p>
+      <div class="invite-box">
+        <span class="invite-label">Invite link for this room</span>
+        <div class="invite-row">
+          <code id="join-link">https://chat.techswitch.in/#general</code>
+          <button id="join-copy" type="button" class="ghost small">Copy</button>
+        </div>
+      </div>
       <p id="join-error" class="error" role="alert" hidden></p>
       <button type="submit" class="primary">Join chat</button>
       <button id="install-join" type="button" class="ghost" hidden>Install the app</button>
+
+      <section class="guide" aria-labelledby="guide-title">
+        <h2 id="guide-title">How to invite people</h2>
+        <ol>
+          <li><strong>Pick a room name.</strong> For example, Sunny types <code>sunny-family</code> as the room.</li>
+          <li><strong>Send the invite link.</strong> Copy the link above, or tap <em>Invite</em> inside the chat, and send it on WhatsApp, SMS or email. Sunny's link is <code>chat.techswitch.in/#sunny-family</code>.</li>
+          <li><strong>They open the link and type their name.</strong> They join the same room and can see the earlier messages, photos and videos.</li>
+        </ol>
+        <p class="hint">Anyone with the link can join. For a private chat, add something hard to guess, like <code>sunny-family-7k2</code>.</p>
+      </section>
     </form>
   </main>
 
@@ -45,7 +62,7 @@
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22zm7-6V11a7 7 0 0 0-5.5-6.84V3a1.5 1.5 0 0 0-3 0v1.16A7 7 0 0 0 5 11v5l-2 2v1h18v-1z" fill="currentColor"/></svg>
           <span class="sr-only">Notifications</span>
         </button>
-        <button id="copy-link" type="button" class="ghost" title="Copy invite link">Copy link</button>
+        <button id="copy-link" type="button" class="ghost" title="Invite people to this room">Invite</button>
         <button id="leave" type="button" class="ghost" title="Switch room or name">Switch</button>
       </div>
       <ul id="online-list" class="online-list" hidden></ul>
