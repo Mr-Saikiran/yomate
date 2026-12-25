@@ -20,7 +20,7 @@
     "MAX_IMAGE_MB": "15",
     "MAX_VIDEO_MB": "95",
     "VAPID_SUBJECT": "mailto:admin@techswitch.in"
-    // VAPID_PUBLIC_KEY is set by scripts/vapid-keys.mjs, VAPID_PRIVATE_JWK is a secret.
+    // VAPID_PUBLIC_KEY and VAPID_PRIVATE_JWK are secrets, set by scripts/deploy-cloudflare.sh.
   },
   "observability": { "enabled": true }
 }

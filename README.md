@@ -66,6 +66,17 @@ To get notifications, tap the bell in a room. Each room is turned on separately.
 
 ## Deploy on techswitch.in
 
+### Cloudflare (no server needed)
+
+```bash
+npx wrangler login                    # once; or set CLOUDFLARE_API_TOKEN
+bash scripts/deploy-cloudflare.sh     # R2 bucket, Worker, push keys, chat.techswitch.in, smoke test
+```
+
+This version runs as a Cloudflare Worker (`cloudflare/worker.js`). Each room is a Durable Object that keeps the room's history in SQLite, and photos and videos are stored in R2. The domain `chat.techswitch.in` and its certificate are set up by Cloudflare. Videos are limited to 95 MB, because the Cloudflare Free plan caps uploads at 100 MB.
+
+### Your own server
+
 See [docs/DEPLOY.md](docs/DEPLOY.md). In short: point `chat.techswitch.in` at your server and run `docker compose up -d --build`. Caddy gets the HTTPS certificate for you.
 
 ## How it works
