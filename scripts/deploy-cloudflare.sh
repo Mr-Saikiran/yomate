@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy Yomate to Cloudflare (Workers + Durable Objects + R2) at chat.techswitch.in.
+# Deploy Yomate to Cloudflare (Workers + Durable Objects, no R2 needed) at chat.techswitch.in.
 #
 # Run from the repository root:
 #   npx wrangler login              # once, opens the browser (or set CLOUDFLARE_API_TOKEN)
@@ -12,13 +12,6 @@ npm install --no-audit --no-fund
 
 echo "== Cloudflare account"
 npx wrangler whoami
-
-echo "== R2 bucket for photos and videos"
-if npx wrangler r2 bucket list 2>/dev/null | grep -q "yomate-media"; then
-  echo "yomate-media already exists"
-else
-  npx wrangler r2 bucket create yomate-media
-fi
 
 echo "== Deploy the Worker"
 npx wrangler deploy

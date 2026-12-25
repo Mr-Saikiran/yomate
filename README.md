@@ -70,10 +70,10 @@ To get notifications, tap the bell in a room. Each room is turned on separately.
 
 ```bash
 npx wrangler login                    # once; or set CLOUDFLARE_API_TOKEN
-bash scripts/deploy-cloudflare.sh     # R2 bucket, Worker, push keys, chat.techswitch.in, smoke test
+bash scripts/deploy-cloudflare.sh     # Worker, push keys, chat.techswitch.in, smoke test
 ```
 
-This version runs as a Cloudflare Worker (`cloudflare/worker.js`). Each room is a Durable Object that keeps the room's history in SQLite, and photos and videos are stored in R2. The domain `chat.techswitch.in` and its certificate are set up by Cloudflare. Videos are limited to 95 MB, because the Cloudflare Free plan caps uploads at 100 MB.
+This version runs as a Cloudflare Worker (`cloudflare/worker.js`). Each room is a Durable Object that keeps the room's history in SQLite. Each photo or video is its own Durable Object, stored in 1 MB chunks, so R2 is not needed. The domain `chat.techswitch.in` and its certificate are set up by Cloudflare. Videos are limited to 95 MB, because the Cloudflare Free plan caps uploads at 100 MB.
 
 ### Your own server
 

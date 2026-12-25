@@ -1,10 +1,11 @@
 // Yomate on Cloudflare.
 //
-//   Worker            routes requests, uploads files to R2, serves them back
-//   ChatRoom (DO)     one Durable Object per room: live WebSockets, the room's
-//                     history in SQLite, and its push subscriptions
-//   R2 bucket MEDIA   photos and videos
-//   Static assets     public/ (the web app)
+//   Worker             routes requests, checks uploads, serves files back
+//   ChatRoom (DO)      one Durable Object per room: live WebSockets, the room's
+//                      history in SQLite, and its push subscriptions
+//   MediaFile (DO)     one Durable Object per photo or video, stored in SQLite
+//                      in 1 MB chunks (no R2 needed)
+//   Static assets      public/ (the web app)
 //
 // The browser talks the same protocol as with the Node server (src/chat.js).
 
@@ -162,15 +163,24 @@ async function upload(request, env) {
       return reader.cancel();
     },
   });
-  const fixed = new FixedLengthStream(size);
   const file = `${randomHex(16)}.${ext}`;
-  await Promise.all([rest.pipeTo(fixed.writable), env.MEDIA.put(file, fixed.readable, { httpMetadata: { contentType: type.mime } })]);
+  const res = await mediaStub(env, file).fetch('https://media/put', {
+    method: 'PUT',
+    headers: { 'X-Size': String(size), 'X-Mime': type.mime },
+    body: rest,
+  });
+  if (res.status !== 201) return json(400, { error: 'Upload was not complete. Try again.' });
   return json(201, { file, url: `/media/${file}`, mime: type.mime, kind: type.kind, size });
+}
+
+function mediaStub(env, file) {
+  return env.MEDIA.get(env.MEDIA.idFromName(file));
 }
 
 async function serveMedia(request, env, file) {
   if (!MEDIA_NAME.test(file)) return new Response('404', { status: 404 });
-  const meta = await env.MEDIA.head(file);
+  const stub = mediaStub(env, file);
+  const meta = await stub.info();
   if (!meta) return new Response('404', { status: 404 });
   const type = TYPES[file.split('.').pop()];
   const headers = new Headers({
@@ -180,25 +190,111 @@ async function serveMedia(request, env, file) {
     'Content-Disposition': 'inline',
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; sandbox",
-    ETag: meta.httpEtag,
+    ETag: `"${file}"`,
   });
   const range = parseRange(request.headers.get('Range'), meta.size);
   if (range === 'invalid') {
     headers.set('Content-Range', `bytes */${meta.size}`);
     return new Response(null, { status: 416, headers });
   }
-  if (range) {
-    const length = range.end - range.start + 1;
-    headers.set('Content-Range', `bytes ${range.start}-${range.end}/${meta.size}`);
-    headers.set('Content-Length', String(length));
-    if (request.method === 'HEAD') return new Response(null, { status: 206, headers });
-    const obj = await env.MEDIA.get(file, { range: { offset: range.start, length } });
-    return new Response(obj.body, { status: 206, headers });
+  const { start, end } = range || { start: 0, end: meta.size - 1 };
+  headers.set('Content-Length', String(end - start + 1));
+  if (range) headers.set('Content-Range', `bytes ${start}-${end}/${meta.size}`);
+  const status = range ? 206 : 200;
+  if (request.method === 'HEAD') return new Response(null, { status, headers });
+  const res = await stub.fetch(`https://media/get?start=${start}&end=${end}`);
+  return new Response(res.body, { status, headers });
+}
+
+// ---------------------------------------------------------------- MediaFile
+
+const CHUNK = 1024 * 1024; // SQLite values in Durable Objects can be up to 2 MB
+
+export class MediaFile extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
   }
-  headers.set('Content-Length', String(meta.size));
-  if (request.method === 'HEAD') return new Response(null, { status: 200, headers });
-  const obj = await env.MEDIA.get(file);
-  return new Response(obj.body, { status: 200, headers });
+
+  ready() {
+    return this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray().length > 0;
+  }
+
+  // { size, mime } or null. Never creates storage.
+  info() {
+    if (!this.ready()) return null;
+    const row = this.sql.exec('SELECT size, mime FROM meta WHERE complete = 1').toArray()[0];
+    return row ? { size: row.size, mime: row.mime } : null;
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (request.method === 'PUT') return this.put(request);
+    const meta = this.info();
+    if (!meta) return new Response(null, { status: 404 });
+    const start = Number(url.searchParams.get('start'));
+    const end = Number(url.searchParams.get('end'));
+    const first = Math.floor(start / CHUNK);
+    const last = Math.floor(end / CHUNK);
+    let i = first;
+    const sql = this.sql;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (i > last) return controller.close();
+        const row = sql.exec('SELECT data FROM chunks WHERE i = ?', i).one();
+        const bytes = new Uint8Array(row.data);
+        const from = i === first ? start - i * CHUNK : 0;
+        const to = i === last ? end - i * CHUNK + 1 : bytes.length;
+        controller.enqueue(bytes.slice(from, to));
+        i++;
+      },
+    });
+    return new Response(body);
+  }
+
+  async put(request) {
+    const size = Number(request.headers.get('X-Size'));
+    const mime = request.headers.get('X-Mime') || 'application/octet-stream';
+    this.sql.exec('CREATE TABLE IF NOT EXISTS meta (size INTEGER, mime TEXT, complete INTEGER)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS chunks (i INTEGER PRIMARY KEY, data BLOB)');
+    if (this.info()) return new Response(null, { status: 409 });
+    this.sql.exec('DELETE FROM chunks');
+
+    const reader = request.body.getReader();
+    const buf = new Uint8Array(CHUNK);
+    let fill = 0;
+    let index = 0;
+    let total = 0;
+    const flush = () => {
+      this.sql.exec('INSERT INTO chunks (i, data) VALUES (?, ?)', index++, buf.slice(0, fill).buffer);
+      fill = 0;
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > size) {
+        reader.cancel().catch(() => {});
+        this.sql.exec('DELETE FROM chunks');
+        return new Response(null, { status: 400 });
+      }
+      let off = 0;
+      while (off < value.length) {
+        const n = Math.min(CHUNK - fill, value.length - off);
+        buf.set(value.subarray(off, off + n), fill);
+        fill += n;
+        off += n;
+        if (fill === CHUNK) flush();
+      }
+    }
+    if (fill) flush();
+    if (total !== size) {
+      this.sql.exec('DELETE FROM chunks');
+      return new Response(null, { status: 400 });
+    }
+    this.sql.exec('INSERT INTO meta (size, mime, complete) VALUES (?, ?, 1)', size, mime);
+    return new Response(null, { status: 201 });
+  }
 }
 
 // ---------------------------------------------------------------- ChatRoom
@@ -302,7 +398,7 @@ export class ChatRoom extends DurableObject {
     if (text === null) return this.send(ws, { t: 'error', error: `Captions can be up to ${MAX_CAPTION} characters` });
     const url = typeof data.url === 'string' ? data.url : '';
     const file = url.startsWith('/media/') ? url.slice(7) : '';
-    const meta = MEDIA_NAME.test(file) ? await this.env.MEDIA.head(file) : null;
+    const meta = MEDIA_NAME.test(file) ? await mediaStub(this.env, file).info() : null;
     if (!meta) return this.send(ws, { t: 'error', error: 'That file was not found. Upload it again.' });
     const type = TYPES[file.split('.').pop()];
     const name = typeof data.name === 'string' ? data.name.replace(/[\u0000-\u001f\u007f/\\]/g, '').slice(0, 120) : '';
