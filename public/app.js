@@ -86,7 +86,7 @@ function start(name, room) {
   els.text.focus();
 }
 
-els.leave.addEventListener('click', () => {
+function disconnect() {
   state.joined = false;
   clearTimeout(state.retryTimer);
   if (state.ws) {
@@ -94,6 +94,10 @@ els.leave.addEventListener('click', () => {
     state.ws.close();
     state.ws = null;
   }
+}
+
+els.leave.addEventListener('click', () => {
+  disconnect();
   clearTray();
   els.chatScreen.hidden = true;
   els.joinScreen.hidden = false;
@@ -103,17 +107,8 @@ els.leave.addEventListener('click', () => {
 window.addEventListener('hashchange', () => {
   const room = decodeURIComponent(location.hash.slice(1)).toLowerCase();
   if (ROOM_RE.test(room) && room !== state.room && state.user) {
-    if (state.ws) {
-      state.room = room;
-      localStorage.setItem('yomate.room', room);
-      refreshNotifyButton();
-      els.roomTitle.textContent = `#${room}`;
-      document.title = `#${room} · Yomate`;
-      resetMessages();
-      send({ t: 'join', room, user: state.user });
-    } else {
-      start(state.user, room);
-    }
+    disconnect();
+    start(state.user, room);
   }
 });
 
@@ -122,7 +117,7 @@ window.addEventListener('hashchange', () => {
 function connect() {
   clearTimeout(state.retryTimer);
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  const ws = new WebSocket(`${proto}//${location.host}/ws?room=${encodeURIComponent(state.room)}`);
   state.ws = ws;
 
   ws.onopen = () => {
@@ -146,6 +141,9 @@ function connect() {
     state.retryTimer = setTimeout(connect, delay);
   };
 }
+
+// Keep the connection open through proxies that drop quiet sockets.
+setInterval(() => send({ t: 'ping' }), 25000);
 
 function send(payload) {
   if (state.ws && state.ws.readyState === WebSocket.OPEN) {

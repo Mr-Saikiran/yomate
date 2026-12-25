@@ -6,6 +6,10 @@
 //   { t: 'media',   url, name, text, cid }   (url comes from POST /api/upload)
 //   { t: 'history', before }
 //   { t: 'typing' }
+//   { t: 'ping' }                             (keep-alive, answered with { t: 'pong' })
+//
+// The socket URL is /ws?room=<room>. The Node server reads the room from
+// 'join'; the Cloudflare version needs it in the URL.
 //
 // Server -> client messages:
 //   { t: 'joined',   room, user, messages, hasMore, online }
@@ -94,6 +98,7 @@ export class ChatHub {
     if (!data || typeof data !== 'object') return;
 
     if (data.t === 'join') return this.#join(client, data);
+    if (data.t === 'ping') return this.#send(client, { t: 'pong' });
     if (!client.room) return this.#send(client, { t: 'error', error: 'Join a room first' });
 
     switch (data.t) {

@@ -27,3 +27,9 @@ test('parseRange', () => {
   assert.equal(parseRange('bytes=100-', 100), 'invalid');
   assert.equal(parseRange('bytes=0-1,5-6', 100), null);
 });
+
+test('sniff works on plain Uint8Arrays too (Cloudflare Worker)', () => {
+  assert.equal(sniff(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])), 'png');
+  assert.equal(sniff(new TextEncoder().encode('\0\0\0\x18ftypisom\0\0\0\0')), 'mp4');
+  assert.equal(sniff(new TextEncoder().encode('<svg></svg>')), null);
+});

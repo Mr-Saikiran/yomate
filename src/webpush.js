@@ -8,27 +8,12 @@ import { createECDH, createHmac, createCipheriv, createPrivateKey, generateKeyPa
 import { readFile, writeFile } from 'node:fs/promises';
 import https from 'node:https';
 import path from 'node:path';
+import { isPushEndpoint, notificationFor } from './pushrules.js';
+
+export { isPushEndpoint };
 
 const b64url = (buf) => Buffer.from(buf).toString('base64url');
 const fromB64url = (str) => Buffer.from(str, 'base64url');
-
-// Hosts of the browser push services. Subscriptions to any other host are
-// refused, so a client cannot make this server send requests elsewhere.
-const PUSH_HOSTS = [
-  /^fcm\.googleapis\.com$/, // Chrome, Edge, Android
-  /^updates\.push\.services\.mozilla\.com$/, // Firefox
-  /(^|\.)push\.apple\.com$/, // Safari, iOS
-  /(^|\.)notify\.windows\.com$/, // old Edge
-];
-
-export function isPushEndpoint(endpoint) {
-  try {
-    const url = new URL(endpoint);
-    return url.protocol === 'https:' && !url.port && PUSH_HOSTS.some((re) => re.test(url.hostname));
-  } catch {
-    return false;
-  }
-}
 
 function hmac(key, data) {
   return createHmac('sha256', key).update(data).digest();
@@ -179,14 +164,7 @@ export class PushService {
   async notify(message) {
     const targets = this.subs.filter((s) => s.room === message.room && s.user !== message.user);
     if (!targets.length) return;
-    const preview =
-      message.kind === 'image' ? `📷 Photo${message.text ? `: ${message.text}` : ''}` : message.kind === 'video' ? `🎬 Video${message.text ? `: ${message.text}` : ''}` : message.text;
-    const payload = JSON.stringify({
-      title: `${message.user} in #${message.room}`,
-      body: preview.slice(0, 180),
-      room: message.room,
-      id: message.id,
-    });
+    const payload = JSON.stringify(notificationFor(message));
     const gone = new Set();
     await Promise.all(
       targets.map(async (sub) => {

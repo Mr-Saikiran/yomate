@@ -3,3 +3,6 @@ data/
 .env
 *.log
 !test/fixtures/*.log
+.wrangler/
+.dev.vars
+.vapid-private.json
