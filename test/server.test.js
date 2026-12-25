@@ -11,9 +11,10 @@ import { createChatServer } from '../src/server.js';
 let app;
 let base;
 let dataDir;
+const pushed = [];
 
 async function startApp() {
-  const config = loadConfig({ dataDir, port: 0, host: '127.0.0.1', publicOrigin: '', maxImageBytes: 1024 * 1024, maxVideoBytes: 2 * 1024 * 1024 });
+  const config = loadConfig({ dataDir, port: 0, host: '127.0.0.1', publicOrigin: '', maxImageBytes: 1024 * 1024, maxVideoBytes: 2 * 1024 * 1024, pushSend: async (sub, payload) => (pushed.push({ user: sub.user, payload: JSON.parse(payload) }), 201) });
   app = await createChatServer(config);
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${app.server.address().port}`;
@@ -168,5 +169,51 @@ test('bad names and rooms are refused', async () => {
   assert.match((await c.next((d) => d.t === 'error')).error, /Room names/);
   c.send({ t: 'join', room: 'ok', user: '   ' });
   assert.match((await c.next((d) => d.t === 'error')).error, /name/);
+  c.close();
+});
+
+test('app files are served for installing', async () => {
+  const manifest = await fetch(base + '/manifest.webmanifest');
+  assert.equal(manifest.headers.get('content-type'), 'application/manifest+json');
+  const m = await manifest.json();
+  assert.equal(m.display, 'standalone');
+  assert.ok(m.share_target);
+  for (const icon of m.icons) assert.equal((await fetch(base + icon.src)).status, 200);
+  assert.equal((await fetch(base + '/sw.js')).status, 200);
+});
+
+test('push: subscribers in the room get a notification, the sender does not', async () => {
+  const { publicKey } = await (await fetch(base + '/api/push/key')).json();
+  assert.equal(Buffer.from(publicKey, 'base64url').length, 65);
+  const keys = { p256dh: publicKey, auth: Buffer.alloc(16, 7).toString('base64url') };
+  const post = (url, body) => fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+  for (const user of ['Dan', 'Eve']) {
+    const res = await post('/api/push/subscribe', { subscription: { endpoint: `https://fcm.googleapis.com/fcm/send/${user}`, keys }, room: 'push', user });
+    assert.equal(res.status, 201);
+  }
+  const bad = await post('/api/push/subscribe', { subscription: { endpoint: 'http://127.0.0.1:22/', keys }, room: 'push', user: 'X' });
+  assert.equal(bad.status, 400);
+  const status = await (await post('/api/push/status', { endpoint: 'https://fcm.googleapis.com/fcm/send/Eve', room: 'push' })).json();
+  assert.equal(status.subscribed, true);
+
+  const c = new Client();
+  await c.opened;
+  c.send({ t: 'join', room: 'push', user: 'Dan' });
+  await c.next((d) => d.t === 'joined');
+  pushed.length = 0;
+  c.send({ t: 'msg', text: 'ping' });
+  await c.next((d) => d.t === 'message');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(pushed.map((p) => p.user), ['Eve']);
+  assert.equal(pushed[0].payload.title, 'Dan in #push');
+  assert.equal(pushed[0].payload.body, 'ping');
+
+  await post('/api/push/unsubscribe', { endpoint: 'https://fcm.googleapis.com/fcm/send/Eve', room: 'push' });
+  pushed.length = 0;
+  c.send({ t: 'msg', text: 'again' });
+  await c.next((d) => d.t === 'message');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(pushed.length, 0);
   c.close();
 });

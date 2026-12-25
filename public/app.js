@@ -52,16 +52,7 @@ const state = {
   lastTypingSent: 0,
 };
 
-// ---------- start ----------
-
-const roomFromHash = decodeURIComponent(location.hash.slice(1)).toLowerCase();
-if (ROOM_RE.test(roomFromHash)) els.joinRoom.value = roomFromHash;
-els.joinName.value = state.user;
-if (state.user && ROOM_RE.test(roomFromHash)) {
-  start(state.user, roomFromHash);
-} else {
-  (state.user ? els.joinRoom : els.joinName).focus();
-}
+// ---------- join ----------
 
 els.joinForm.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -81,6 +72,7 @@ function start(name, room) {
   state.user = name;
   state.room = room;
   localStorage.setItem('yomate.name', name);
+  localStorage.setItem('yomate.room', room);
   history.replaceState(null, '', `#${room}`);
   els.joinError.hidden = true;
   els.joinScreen.hidden = true;
@@ -89,6 +81,8 @@ function start(name, room) {
   document.title = `#${room} · Yomate`;
   resetMessages();
   connect();
+  refreshNotifyButton();
+  if (sharedLaunch) takeSharedFiles();
   els.text.focus();
 }
 
@@ -111,6 +105,8 @@ window.addEventListener('hashchange', () => {
   if (ROOM_RE.test(room) && room !== state.room && state.user) {
     if (state.ws) {
       state.room = room;
+      localStorage.setItem('yomate.room', room);
+      refreshNotifyButton();
       els.roomTitle.textContent = `#${room}`;
       document.title = `#${room} · Yomate`;
       resetMessages();
@@ -664,4 +660,171 @@ function toast(text) {
   els.toast.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (els.toast.hidden = true), 4000);
+}
+
+// ---------- installable app ----------
+
+let swRegistration = null;
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker
+    .register('/sw.js')
+    .then((reg) => {
+      swRegistration = reg;
+      refreshNotifyButton();
+    })
+    .catch((err) => console.warn('Service worker not registered:', err));
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data?.t === 'open-room' && ROOM_RE.test(e.data.room)) location.hash = e.data.room;
+  });
+}
+
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let installPrompt = null;
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  showInstallButtons(true);
+});
+window.addEventListener('appinstalled', () => {
+  installPrompt = null;
+  showInstallButtons(false);
+  toast('Yomate is installed. Open it from your home screen.');
+});
+if (isIOS && !standalone) showInstallButtons(true);
+
+function showInstallButtons(show) {
+  $('install').hidden = !show;
+  $('install-join').hidden = !show;
+}
+
+async function install() {
+  if (installPrompt) {
+    installPrompt.prompt();
+    await installPrompt.userChoice;
+    installPrompt = null;
+    showInstallButtons(false);
+  } else if (isIOS) {
+    toast('In Safari, tap Share, then "Add to Home Screen".');
+  }
+}
+$('install').addEventListener('click', install);
+$('install-join').addEventListener('click', install);
+
+// ---------- push notifications ----------
+
+const notifyBtn = $('notify');
+const pushSupported = 'PushManager' in window && 'Notification' in window && 'serviceWorker' in navigator;
+
+async function currentSubscription() {
+  if (!swRegistration) return null;
+  return swRegistration.pushManager.getSubscription();
+}
+
+async function refreshNotifyButton() {
+  if (!pushSupported && !(isIOS && !standalone)) return;
+  notifyBtn.hidden = false;
+  let on = false;
+  try {
+    const sub = await currentSubscription();
+    if (sub && state.room && Notification.permission === 'granted') {
+      const res = await postJson('/api/push/status', { endpoint: sub.endpoint, room: state.room });
+      on = Boolean(res.subscribed);
+    }
+  } catch {}
+  setNotifyState(on);
+}
+
+function setNotifyState(on) {
+  notifyBtn.setAttribute('aria-pressed', String(on));
+  notifyBtn.title = on ? `Notifications are on for #${state.room}. Click to turn off.` : `Turn on notifications for #${state.room}`;
+}
+
+notifyBtn.addEventListener('click', async () => {
+  if (!pushSupported) {
+    toast('To get notifications on iPhone, first add Yomate to your home screen (Share → Add to Home Screen), then open it from there.');
+    return;
+  }
+  const on = notifyBtn.getAttribute('aria-pressed') === 'true';
+  try {
+    if (on) {
+      const sub = await currentSubscription();
+      if (sub) await postJson('/api/push/unsubscribe', { endpoint: sub.endpoint, room: state.room });
+      setNotifyState(false);
+      toast(`Notifications off for #${state.room}`);
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') {
+      toast('Notifications are blocked. Allow them in your browser settings for this site.');
+      return;
+    }
+    const reg = swRegistration || (await navigator.serviceWorker.ready);
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const { publicKey } = await (await fetch('/api/push/key')).json();
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlToBytes(publicKey) });
+    }
+    const res = await postJson('/api/push/subscribe', { subscription: sub.toJSON(), room: state.room, user: state.user });
+    if (res.error) throw new Error(res.error);
+    setNotifyState(true);
+    toast(`You'll get a notification for new messages in #${state.room}.`);
+  } catch (err) {
+    toast(`Could not turn on notifications: ${err.message}`);
+  }
+});
+
+async function postJson(url, body) {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return res.json().catch(() => ({}));
+}
+
+function base64UrlToBytes(str) {
+  const b64 = str.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (str.length % 4)) % 4);
+  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+}
+
+// ---------- files shared from other apps ----------
+
+async function takeSharedFiles() {
+  if (!('caches' in window)) return;
+  try {
+    const cache = await caches.open('yomate-share');
+    const meta = await cache.match('/__share/meta');
+    if (!meta) return;
+    const { count, text } = await meta.json();
+    const files = [];
+    for (let i = 0; i < count; i++) {
+      const res = await cache.match(`/__share/${i}`);
+      if (!res) continue;
+      const blob = await res.blob();
+      files.push(new File([blob], decodeURIComponent(res.headers.get('X-Name') || 'shared'), { type: blob.type }));
+    }
+    await caches.delete('yomate-share');
+    if (files.length) addFiles(files);
+    if (text && !els.text.value) {
+      els.text.value = text;
+      autosize();
+    }
+    toast(`Ready to send to #${state.room}. Tap send.`);
+  } catch (err) {
+    console.warn('Could not read shared files', err);
+  }
+}
+
+// ---------- start (last, so everything above is defined) ----------
+
+const params = new URLSearchParams(location.search);
+const sharedLaunch = params.has('share');
+if (sharedLaunch) history.replaceState(null, '', '/');
+const roomFromHash = decodeURIComponent(location.hash.slice(1)).toLowerCase();
+const savedRoom = localStorage.getItem('yomate.room') || '';
+const firstRoom = ROOM_RE.test(roomFromHash) ? roomFromHash : ROOM_RE.test(savedRoom) ? savedRoom : '';
+if (firstRoom) els.joinRoom.value = firstRoom;
+els.joinName.value = state.user;
+if (state.user && firstRoom) {
+  start(state.user, firstRoom);
+} else {
+  (state.user ? els.joinRoom : els.joinName).focus();
 }

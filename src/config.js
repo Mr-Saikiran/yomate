@@ -15,6 +15,8 @@ export function loadConfig(overrides = {}) {
     trustProxy: process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true',
     maxImageBytes: mb('MAX_IMAGE_MB', 15),
     maxVideoBytes: mb('MAX_VIDEO_MB', 100),
+    // Contact for push services (VAPID "sub"), a mailto: or https: URL.
+    vapidSubject: process.env.VAPID_SUBJECT || 'mailto:admin@techswitch.in',
     historyPageSize: 50,
     ...overrides,
   };

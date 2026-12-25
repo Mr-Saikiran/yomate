@@ -64,9 +64,10 @@ class RateLimiter {
 }
 
 export class ChatHub {
-  constructor({ store, media, pageSize = 50 }) {
+  constructor({ store, media, pageSize = 50, onMessage = () => {} }) {
     this.store = store;
     this.media = media;
+    this.onMessage = onMessage;
     this.pageSize = pageSize;
     this.rooms = new Map(); // room -> Set<client>
   }
@@ -143,7 +144,7 @@ export class ChatHub {
     if (text === null) return this.#send(client, { t: 'error', error: `Messages can be up to ${MAX_TEXT} characters` });
     if (!text) return;
     const message = await this.store.append({ room: client.room, user: client.user, kind: 'text', text });
-    this.#broadcast(message.room, { t: 'message', message, cid: cleanCid(data.cid) });
+    this.#publish(message, data.cid);
   }
 
   async #mediaMessage(client, data) {
@@ -159,7 +160,14 @@ export class ChatHub {
       text,
       media: { url: info.url, mime: info.mime, size: info.size, name: cleanFileName(data.name) },
     });
-    this.#broadcast(message.room, { t: 'message', message, cid: cleanCid(data.cid) });
+    this.#publish(message, data.cid);
+  }
+
+  #publish(message, cid) {
+    this.#broadcast(message.room, { t: 'message', message, cid: cleanCid(cid) });
+    Promise.resolve()
+      .then(() => this.onMessage(message))
+      .catch((err) => console.error('onMessage failed:', err));
   }
 
   async #history(client, data) {

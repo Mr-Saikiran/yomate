@@ -13,6 +13,7 @@ services:
       TRUST_PROXY: "1"
       MAX_IMAGE_MB: ${MAX_IMAGE_MB:-15}
       MAX_VIDEO_MB: ${MAX_VIDEO_MB:-100}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@techswitch.in}
     volumes:
       - chat-data:/data          # chat history (messages.log) and media files
     expose:

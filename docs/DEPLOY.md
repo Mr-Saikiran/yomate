@@ -7,6 +7,7 @@ This guide puts the chat at `https://chat.techswitch.in`. To use another name, c
 - A Linux server (VPS) with a public IPv4 address, Docker, and the Docker Compose plugin. 1 vCPU and 1 GB RAM are enough. Plan disk space for the videos people send.
 - Access to the DNS settings of `techswitch.in`.
 - Ports 80 and 443 open in the server's firewall.
+- Outbound HTTPS from the server, so it can send push notifications through Google, Mozilla and Apple.
 
 ## 1. Add the DNS record
 
@@ -40,6 +41,8 @@ docker compose up -d --build
 ```
 
 Caddy gets a Let's Encrypt certificate for `chat.techswitch.in` on the first request. This takes a few seconds. Then open `https://chat.techswitch.in`.
+
+HTTPS is required to install the app, and for notifications.
 
 Check that it runs:
 

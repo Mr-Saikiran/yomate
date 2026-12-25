@@ -7,6 +7,7 @@ A small, self-hosted group chat. People can send text, photos and videos, and th
 - Chat history is saved and survives restarts. Older messages load when you scroll up.
 - Shows who is online and who is typing, and reconnects on its own when the connection drops.
 - Works on phones and desktops, in light and dark mode.
+- **Installs as an app** on Android, iPhone, Windows, macOS and ChromeOS. It gets its own icon and window, opens offline, sends push notifications even when closed, and appears in the Android share sheet, so you can share photos and videos from the gallery straight into a room.
 - Has no npm dependencies. It needs only Node.js 22 or newer.
 
 ## Built from the build-my-own tutorials
@@ -19,6 +20,8 @@ Each main part follows a guide from the [build-my-own](https://github.com/Mr-Sai
 | HTTP server, routing, uploads, video streaming with Range requests | `src/server.js`, `src/media.js` | *Build Your Own Web Server From Scratch In JavaScript* (Web Server section) |
 | Chat history database: an append-only log with CRC checks and an in-memory index | `src/store.js` | *Build your own fast, persistent KV store* and *Let's Build a Simple Database* (Database section) |
 | Rooms, presence, typing, rate limits | `src/chat.js` | — |
+| Push notifications: VAPID (RFC 8292) and payload encryption (RFC 8291), checked against the RFC test vector | `src/webpush.js` | — |
+| Installable app: manifest, service worker, share target | `public/manifest.webmanifest`, `public/sw.js` | — |
 | Browser client | `public/` | — |
 
 ## Run it locally
@@ -32,8 +35,21 @@ Data goes in `./data` by default:
 
 - `data/messages.log` holds the chat history, one record per line: `<crc32> <json>`.
 - `data/media/` holds the uploaded photos and videos.
+- `data/vapid.json` and `data/push.json` hold the push key and the notification subscriptions. If you lose `vapid.json`, everyone has to turn notifications on again.
 
 Back up the whole `data` folder to keep the history.
+
+## Install the app
+
+The app installs from the website. No app store is needed. The site must be served over HTTPS, which the deploy below sets up.
+
+| Device | How to install |
+| --- | --- |
+| Android (Chrome, Edge, Samsung Internet) | Tap **Install** in the chat header, or use the browser menu, then **Install app** |
+| iPhone / iPad (iOS 16.4+) | In Safari, tap **Share**, then **Add to Home Screen**. Notifications on iOS work only in the installed app. |
+| Windows / macOS / ChromeOS (Chrome, Edge) | Click **Install** in the chat header, or the install icon in the address bar |
+
+To get notifications, tap the bell in a room. Each room is turned on separately. You don't get notifications for your own messages, or while the app is open on screen.
 
 ## Settings
 
@@ -46,6 +62,7 @@ Back up the whole `data` folder to keep the history.
 | `TRUST_PROXY` | off | Set to `1` behind Caddy or nginx, so rate limits use the real client IP |
 | `MAX_IMAGE_MB` | `15` | Largest photo |
 | `MAX_VIDEO_MB` | `100` | Largest video |
+| `VAPID_SUBJECT` | `mailto:admin@techswitch.in` | Contact address that push services see |
 
 ## Deploy on techswitch.in
 

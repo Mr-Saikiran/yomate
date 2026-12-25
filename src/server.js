@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { handleUpgrade } from './websocket.js';
 import { MessageStore } from './store.js';
 import { MediaStore } from './media.js';
-import { ChatHub, cleanRoom } from './chat.js';
+import { ChatHub, cleanName, cleanRoom } from './chat.js';
+import { PushService } from './webpush.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -19,6 +20,12 @@ const STATIC = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
+  '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
+  '/icons/icon-192.png': ['icons/icon-192.png', 'image/png'],
+  '/icons/icon-512.png': ['icons/icon-512.png', 'image/png'],
+  '/icons/maskable-512.png': ['icons/maskable-512.png', 'image/png'],
+  '/icons/apple-touch-icon.png': ['icons/apple-touch-icon.png', 'image/png'],
 };
 
 const SECURITY_HEADERS = {
@@ -33,7 +40,8 @@ const SECURITY_HEADERS = {
 export async function createChatServer(config) {
   const store = await new MessageStore(config.dataDir).open();
   const media = await new MediaStore(path.join(config.dataDir, 'media'), config).init();
-  const hub = new ChatHub({ store, media, pageSize: config.historyPageSize });
+  const push = await new PushService(config.dataDir, { subject: config.vapidSubject, send: config.pushSend }).init();
+  const hub = new ChatHub({ store, media, pageSize: config.historyPageSize, onMessage: (m) => push.notify(m) });
   const uploadLimits = new Map(); // ip -> { count, resetAt }
 
   const clientIp = (req) => {
@@ -102,6 +110,39 @@ export async function createChatServer(config) {
       return json(res, 200, await store.history(room, { before, limit }));
     }
 
+    if (req.method === 'GET' && pathname === '/api/push/key') {
+      return json(res, 200, { publicKey: push.publicKey });
+    }
+
+    if (req.method === 'POST' && (pathname === '/api/push/subscribe' || pathname === '/api/push/unsubscribe' || pathname === '/api/push/status')) {
+      if (config.publicOrigin && req.headers.origin && req.headers.origin !== config.publicOrigin) {
+        return json(res, 403, { error: 'Forbidden' });
+      }
+      const body = await readJson(req);
+      if (!body) return json(res, 400, { error: 'Bad JSON' });
+      const room = cleanRoom(body.room);
+      if (pathname === '/api/push/unsubscribe') {
+        if (typeof body.endpoint === 'string') push.unsubscribe({ endpoint: body.endpoint, room });
+        return json(res, 200, { ok: true });
+      }
+      if (!room) return json(res, 400, { error: 'Bad room name' });
+      if (pathname === '/api/push/status') {
+        return json(res, 200, { subscribed: push.isSubscribed(body.endpoint, room) });
+      }
+      const user = cleanName(body.user);
+      if (!user) return json(res, 400, { error: 'Bad name' });
+      const error = push.subscribe({ subscription: body.subscription, room, user });
+      return error ? json(res, 400, { error }) : json(res, 201, { ok: true });
+    }
+
+    // Share target: the service worker normally answers this. If it did not
+    // (first visit, old browser), go to the app.
+    if (pathname === '/share-target') {
+      req.resume();
+      res.writeHead(303, { Location: '/' });
+      return res.end();
+    }
+
     if (req.method === 'GET' && pathname === '/healthz') return json(res, 200, { ok: true });
 
     return json(res, 404, { error: 'Not found' });
@@ -136,6 +177,7 @@ export async function createChatServer(config) {
     server,
     store,
     hub,
+    push,
     async close() {
       await new Promise((resolve) => {
         server.close(() => resolve());
@@ -144,6 +186,28 @@ export async function createChatServer(config) {
       await store.close();
     },
   };
+}
+
+// Read a small JSON request body (up to 16 KB). Returns null if it is bad.
+function readJson(req, limit = 16 * 1024) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size <= limit) chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (size > limit) return resolve(null);
+      try {
+        const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        resolve(value && typeof value === 'object' ? value : null);
+      } catch {
+        resolve(null);
+      }
+    });
+    req.on('error', () => resolve(null));
+  });
 }
 
 function json(res, status, body, close = false) {

@@ -6,6 +6,12 @@
   <meta name="theme-color" content="#0f766e">
   <title>Yomate Chat</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Yomate">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" type="module"></script>
 </head>
@@ -23,6 +29,7 @@
       <p class="hint">Room names use letters, numbers, - and _. Share the link to invite people.</p>
       <p id="join-error" class="error" role="alert" hidden></p>
       <button type="submit" class="primary">Join chat</button>
+      <button id="install-join" type="button" class="ghost" hidden>Install the app</button>
     </form>
   </main>
 
@@ -33,6 +40,11 @@
         <button id="online-toggle" class="link" type="button" aria-expanded="false">0 online</button>
       </div>
       <div class="actions">
+        <button id="install" type="button" class="ghost" title="Install Yomate as an app" hidden>Install</button>
+        <button id="notify" type="button" class="ghost icon" title="Turn on notifications for this room" aria-pressed="false" hidden>
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22zm7-6V11a7 7 0 0 0-5.5-6.84V3a1.5 1.5 0 0 0-3 0v1.16A7 7 0 0 0 5 11v5l-2 2v1h18v-1z" fill="currentColor"/></svg>
+          <span class="sr-only">Notifications</span>
+        </button>
         <button id="copy-link" type="button" class="ghost" title="Copy invite link">Copy link</button>
         <button id="leave" type="button" class="ghost" title="Switch room or name">Switch</button>
       </div>
