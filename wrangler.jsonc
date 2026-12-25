@@ -1,0 +1,30 @@
+// Cloudflare deployment of Yomate. See docs/CLOUDFLARE.md.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "yomate",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2025-11-01",
+  "assets": {
+    "directory": "./public"
+  },
+  "routes": [
+    { "pattern": "chat.techswitch.in", "custom_domain": true }
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "ChatRoom" },
+      { "name": "MEDIA", "class_name": "MediaFile" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChatRoom", "MediaFile"] }],
+  "vars": {
+    "PUBLIC_ORIGIN": "https://chat.techswitch.in",
+    "MAX_IMAGE_MB": "15",
+    "MAX_VIDEO_MB": "95",
+    "VAPID_SUBJECT": "mailto:admin@techswitch.in"
+    // VAPID_PUBLIC_KEY and VAPID_PRIVATE_JWK are secrets, set by scripts/deploy-cloudflare.sh.
+  },
+  "observability": { "enabled": true }
+}

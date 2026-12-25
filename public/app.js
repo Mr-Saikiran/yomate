@@ -1,0 +1,867 @@
+// Yomate chat client. Plain JavaScript, no build step.
+
+const $ = (id) => document.getElementById(id);
+
+const els = {
+  joinScreen: $('join-screen'),
+  joinForm: $('join-form'),
+  joinName: $('join-name'),
+  joinRoom: $('join-room'),
+  joinError: $('join-error'),
+  chatScreen: $('chat-screen'),
+  roomTitle: $('room-title'),
+  onlineToggle: $('online-toggle'),
+  onlineList: $('online-list'),
+  copyLink: $('copy-link'),
+  leave: $('leave'),
+  status: $('status'),
+  messages: $('messages'),
+  loadMore: $('load-more'),
+  typing: $('typing'),
+  tray: $('tray'),
+  composer: $('composer'),
+  fileInput: $('file-input'),
+  text: $('text'),
+  send: $('send'),
+  drop: $('drop'),
+  lightbox: $('lightbox'),
+  lightboxImg: $('lightbox-img'),
+  toast: $('toast'),
+};
+
+const ACCEPTED = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'video/mp4', 'video/quicktime', 'video/webm'];
+const ROOM_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+const state = {
+  ws: null,
+  user: localStorage.getItem('yomate.name') || '',
+  room: '',
+  joined: false,
+  retry: 0,
+  retryTimer: null,
+  ids: new Set(),
+  oldestId: null,
+  newestId: null,
+  hasMore: false,
+  loadingOlder: false,
+  lastRendered: null, // { user, day } of the newest rendered message
+  pending: [], // files in the tray
+  sending: false,
+  unread: 0,
+  typingTimer: null,
+  lastTypingSent: 0,
+};
+
+// ---------- join ----------
+
+els.joinForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = els.joinName.value.trim().replace(/\s+/g, ' ');
+  const room = els.joinRoom.value.trim().toLowerCase();
+  if (!name || name.length > 32) return showJoinError('Pick a name of 1 to 32 characters.');
+  if (!ROOM_RE.test(room)) return showJoinError('Room names use a-z, 0-9, - and _ (max 32).');
+  start(name, room);
+});
+
+function showJoinError(text) {
+  els.joinError.textContent = text;
+  els.joinError.hidden = false;
+}
+
+function start(name, room) {
+  state.user = name;
+  state.room = room;
+  localStorage.setItem('yomate.name', name);
+  localStorage.setItem('yomate.room', room);
+  history.replaceState(null, '', `#${room}`);
+  els.joinError.hidden = true;
+  els.joinScreen.hidden = true;
+  els.chatScreen.hidden = false;
+  els.roomTitle.textContent = `#${room}`;
+  document.title = `#${room} · Yomate`;
+  resetMessages();
+  connect();
+  refreshNotifyButton();
+  if (sharedLaunch) takeSharedFiles();
+  els.text.focus();
+}
+
+function disconnect() {
+  state.joined = false;
+  clearTimeout(state.retryTimer);
+  if (state.ws) {
+    state.ws.onclose = null;
+    state.ws.close();
+    state.ws = null;
+  }
+}
+
+els.leave.addEventListener('click', () => {
+  disconnect();
+  clearTray();
+  els.chatScreen.hidden = true;
+  els.joinScreen.hidden = false;
+  els.joinRoom.focus();
+});
+
+window.addEventListener('hashchange', () => {
+  const room = decodeURIComponent(location.hash.slice(1)).toLowerCase();
+  if (ROOM_RE.test(room) && room !== state.room && state.user) {
+    disconnect();
+    start(state.user, room);
+  }
+});
+
+// ---------- connection ----------
+
+function connect() {
+  clearTimeout(state.retryTimer);
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}/ws?room=${encodeURIComponent(state.room)}`);
+  state.ws = ws;
+
+  ws.onopen = () => {
+    state.retry = 0;
+    send({ t: 'join', room: state.room, user: state.user });
+  };
+  ws.onmessage = (e) => {
+    let data;
+    try {
+      data = JSON.parse(e.data);
+    } catch {
+      return;
+    }
+    handle(data);
+  };
+  ws.onclose = () => {
+    state.joined = false;
+    state.ws = null;
+    setStatus('Connection lost. Reconnecting…');
+    const delay = Math.min(10000, 500 * 2 ** state.retry++) + Math.random() * 500;
+    state.retryTimer = setTimeout(connect, delay);
+  };
+}
+
+// Keep the connection open through proxies that drop quiet sockets.
+setInterval(() => send({ t: 'ping' }), 25000);
+
+function send(payload) {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    state.ws.send(JSON.stringify(payload));
+    return true;
+  }
+  return false;
+}
+
+function setStatus(text) {
+  els.status.textContent = text || '';
+  els.status.hidden = !text;
+}
+
+function handle(data) {
+  switch (data.t) {
+    case 'joined':
+      state.joined = true;
+      setStatus('');
+      onJoined(data);
+      break;
+    case 'message':
+      addNewMessages([data.message]);
+      if (data.message.user !== state.user) clearTyping(data.message.user);
+      if (document.hidden && data.message.user !== state.user) {
+        state.unread++;
+        document.title = `(${state.unread}) #${state.room} · Yomate`;
+      }
+      break;
+    case 'history':
+      onOlder(data);
+      break;
+    case 'presence':
+      renderOnline(data.online);
+      break;
+    case 'typing':
+      showTyping(data.user);
+      break;
+    case 'error':
+      if (!state.joined) {
+        // A join was refused: go back to the join form.
+        els.leave.click();
+        showJoinError(data.error);
+      } else {
+        toast(data.error);
+      }
+      break;
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    state.unread = 0;
+    document.title = `#${state.room} · Yomate`;
+  }
+});
+
+// ---------- messages ----------
+
+function resetMessages() {
+  state.ids.clear();
+  state.oldestId = null;
+  state.newestId = null;
+  state.hasMore = false;
+  state.lastRendered = null;
+  els.messages.replaceChildren(els.loadMore);
+  els.loadMore.hidden = true;
+}
+
+function onJoined(data) {
+  renderOnline(data.online);
+  const msgs = data.messages;
+  // After a reconnect, keep what is on screen if the new page joins up with it.
+  const joinsUp = msgs.some((m) => state.ids.has(m.id));
+  if (!joinsUp) {
+    resetMessages();
+    state.hasMore = data.hasMore;
+    if (!msgs.length) showEmpty();
+  }
+  addNewMessages(msgs, true);
+}
+
+function showEmpty() {
+  const box = document.createElement('div');
+  box.className = 'empty';
+  box.id = 'empty';
+  const p = document.createElement('p');
+  p.textContent = 'No messages yet. Say hello, or invite people by sending them this room\'s link:';
+  const code = document.createElement('code');
+  code.textContent = inviteLink(state.room);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'primary invite-now';
+  btn.textContent = 'Invite people';
+  btn.addEventListener('click', () => shareInvite(state.room));
+  box.append(p, code, document.createElement('br'), btn);
+  els.messages.append(box);
+}
+
+function addNewMessages(msgs, forceScroll = false) {
+  const fresh = msgs.filter((m) => !state.ids.has(m.id));
+  if (!fresh.length) return;
+  $('empty')?.remove();
+  const nearBottom = els.messages.scrollHeight - els.messages.scrollTop - els.messages.clientHeight < 120;
+  for (const m of fresh) {
+    els.messages.append(...renderMessage(m, state.lastRendered));
+    state.lastRendered = { user: m.user, day: dayKey(m.ts) };
+    state.ids.add(m.id);
+    if (state.oldestId === null || m.id < state.oldestId) state.oldestId = m.id;
+    if (state.newestId === null || m.id > state.newestId) state.newestId = m.id;
+  }
+  const mine = fresh.some((m) => m.user === state.user);
+  if (forceScroll || nearBottom || mine) scrollToBottom();
+}
+
+function onOlder(data) {
+  state.loadingOlder = false;
+  els.loadMore.hidden = true;
+  state.hasMore = data.hasMore;
+  const msgs = data.messages.filter((m) => !state.ids.has(m.id));
+  if (!msgs.length) return;
+
+  // Re-render the first existing message so its name/day header is right.
+  const firstExisting = els.messages.querySelector('.msg');
+  const before = els.messages.scrollHeight;
+  const frag = document.createDocumentFragment();
+  let prev = null;
+  for (const m of msgs) {
+    frag.append(...renderMessage(m, prev));
+    prev = { user: m.user, day: dayKey(m.ts) };
+    state.ids.add(m.id);
+    if (m.id < state.oldestId) state.oldestId = m.id;
+  }
+  // Drop the day divider of the old first message if it is the same day.
+  const firstDivider = els.loadMore.nextElementSibling;
+  if (firstDivider?.classList.contains('day') && firstDivider.dataset.day === prev.day) firstDivider.remove();
+  if (firstExisting && firstExisting.dataset.user === prev.user && firstExisting.dataset.day === prev.day) {
+    firstExisting.classList.remove('first');
+    firstExisting.querySelector('.who')?.remove();
+  }
+  els.loadMore.after(frag);
+  els.messages.scrollTop += els.messages.scrollHeight - before;
+}
+
+els.messages.addEventListener('scroll', () => {
+  if (els.messages.scrollTop < 80 && state.hasMore && !state.loadingOlder && state.oldestId) {
+    if (send({ t: 'history', before: state.oldestId })) {
+      state.loadingOlder = true;
+      els.loadMore.hidden = false;
+    }
+  }
+});
+
+function scrollToBottom() {
+  requestAnimationFrame(() => {
+    els.messages.scrollTop = els.messages.scrollHeight;
+  });
+}
+
+function dayKey(ts) {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+function dayLabel(ts) {
+  const d = new Date(ts);
+  const today = new Date();
+  const yesterday = new Date(Date.now() - 86400000);
+  if (dayKey(ts) === dayKey(today)) return 'Today';
+  if (dayKey(ts) === dayKey(yesterday)) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function renderMessage(m, prev) {
+  const out = [];
+  const day = dayKey(m.ts);
+  if (!prev || prev.day !== day) {
+    const divider = document.createElement('div');
+    divider.className = 'day';
+    divider.dataset.day = day;
+    divider.textContent = dayLabel(m.ts);
+    out.push(divider);
+  }
+  const mine = m.user === state.user;
+  const first = !prev || prev.user !== m.user || prev.day !== day;
+
+  const wrap = document.createElement('div');
+  wrap.className = `msg${mine ? ' mine' : ''}${first ? ' first' : ''}`;
+  wrap.dataset.id = m.id;
+  wrap.dataset.user = m.user;
+  wrap.dataset.day = day;
+
+  if (first && !mine) {
+    const who = document.createElement('div');
+    who.className = 'who';
+    who.textContent = m.user;
+    wrap.append(who);
+  }
+
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+
+  if (m.kind === 'image' || m.kind === 'video') {
+    bubble.classList.add('media');
+    if (m.kind === 'image') {
+      const img = document.createElement('img');
+      img.src = m.media.url;
+      img.alt = m.media.name || 'Image';
+      img.loading = 'lazy';
+      img.addEventListener('click', () => openLightbox(m.media.url, img.alt));
+      img.addEventListener('load', () => {
+        if (wrap === els.messages.lastElementChild) scrollIfNearBottom();
+      });
+      bubble.append(img);
+    } else {
+      const video = document.createElement('video');
+      video.src = m.media.url;
+      video.controls = true;
+      video.preload = 'metadata';
+      video.playsInline = true;
+      video.title = m.media.name || 'Video';
+      bubble.append(video);
+    }
+    if (m.text) {
+      const caption = document.createElement('div');
+      caption.className = 'caption';
+      appendLinkified(caption, m.text);
+      bubble.append(caption);
+    }
+  } else {
+    appendLinkified(bubble, m.text);
+  }
+
+  const time = document.createElement('time');
+  time.className = 'time';
+  time.dateTime = new Date(m.ts).toISOString();
+  time.textContent = new Date(m.ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  bubble.append(time);
+
+  wrap.append(bubble);
+  out.push(wrap);
+  return out;
+}
+
+function scrollIfNearBottom() {
+  const gap = els.messages.scrollHeight - els.messages.scrollTop - els.messages.clientHeight;
+  if (gap < 400) scrollToBottom();
+}
+
+// Turn http(s) links into <a> elements. Everything else stays plain text.
+function appendLinkified(parent, text) {
+  const re = /\bhttps?:\/\/[^\s<>"']+/g;
+  let last = 0;
+  for (const match of text.matchAll(re)) {
+    let url = match[0].replace(/[.,;:!?)\]]+$/, '');
+    if (match.index > last) parent.append(text.slice(last, match.index));
+    const a = document.createElement('a');
+    a.href = url;
+    a.textContent = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    parent.append(a);
+    last = match.index + url.length;
+  }
+  if (last < text.length) parent.append(text.slice(last));
+}
+
+// ---------- presence and typing ----------
+
+function renderOnline(names) {
+  els.onlineToggle.textContent = `${names.length} online`;
+  els.onlineList.replaceChildren(
+    ...names.map((n) => {
+      const li = document.createElement('li');
+      li.textContent = n === state.user ? `${n} (you)` : n;
+      return li;
+    }),
+  );
+}
+
+els.onlineToggle.addEventListener('click', () => {
+  const open = els.onlineList.hidden;
+  els.onlineList.hidden = !open;
+  els.onlineToggle.setAttribute('aria-expanded', String(open));
+});
+document.addEventListener('click', (e) => {
+  if (!els.onlineList.hidden && !els.onlineList.contains(e.target) && e.target !== els.onlineToggle) {
+    els.onlineList.hidden = true;
+    els.onlineToggle.setAttribute('aria-expanded', 'false');
+  }
+});
+
+const typers = new Map(); // user -> timeout
+function showTyping(user) {
+  clearTimeout(typers.get(user));
+  typers.set(user, setTimeout(() => clearTyping(user), 4000));
+  renderTyping();
+}
+function clearTyping(user) {
+  clearTimeout(typers.get(user));
+  typers.delete(user);
+  renderTyping();
+}
+function renderTyping() {
+  const names = [...typers.keys()];
+  els.typing.textContent =
+    names.length === 0 ? '' : names.length === 1 ? `${names[0]} is typing…` : names.length === 2 ? `${names[0]} and ${names[1]} are typing…` : 'Several people are typing…';
+}
+
+// ---------- composer ----------
+
+els.text.addEventListener('input', () => {
+  autosize();
+  const now = Date.now();
+  if (els.text.value.trim() && now - state.lastTypingSent > 2500) {
+    state.lastTypingSent = now;
+    send({ t: 'typing' });
+  }
+});
+
+els.text.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    els.composer.requestSubmit();
+  }
+});
+
+function autosize() {
+  els.text.style.height = 'auto';
+  els.text.style.height = `${Math.min(els.text.scrollHeight, 160)}px`;
+}
+
+els.composer.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (state.sending) return;
+  const text = els.text.value.trim();
+  if (!text && !state.pending.length) return;
+  if (!state.joined) return toast('Not connected yet. Try again in a moment.');
+
+  if (!state.pending.length) {
+    if (send({ t: 'msg', text, cid: cid() })) {
+      els.text.value = '';
+      autosize();
+    }
+    return;
+  }
+
+  state.sending = true;
+  els.send.disabled = true;
+  const files = [...state.pending];
+  const caption = files.length === 1 ? text : '';
+  try {
+    if (files.length > 1 && text) {
+      send({ t: 'msg', text, cid: cid() });
+    }
+    els.text.value = '';
+    autosize();
+    for (const item of files) {
+      try {
+        const result = await upload(item);
+        send({ t: 'media', url: result.url, name: item.file.name, text: caption, cid: cid() });
+        removeFromTray(item);
+      } catch (err) {
+        item.el.querySelector('progress')?.remove();
+        toast(`${item.file.name}: ${err.message}`);
+      }
+    }
+  } finally {
+    state.sending = false;
+    els.send.disabled = false;
+  }
+});
+
+function cid() {
+  return Math.random().toString(36).slice(2, 12);
+}
+
+function upload(item) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const bar = document.createElement('progress');
+    bar.max = 100;
+    bar.value = 0;
+    item.el.querySelector('.badge')?.remove();
+    item.el.append(bar);
+    xhr.open('POST', '/api/upload');
+    xhr.setRequestHeader('Content-Type', item.file.type || 'application/octet-stream');
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) bar.value = Math.round((e.loaded / e.total) * 100);
+    };
+    xhr.onload = () => {
+      let body = {};
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {}
+      if (xhr.status === 201) resolve(body);
+      else reject(new Error(body.error || `Upload failed (${xhr.status})`));
+    };
+    xhr.onerror = () => reject(new Error('Upload failed. Check your connection.'));
+    xhr.send(item.file);
+  });
+}
+
+// ---------- attachments tray ----------
+
+els.fileInput.addEventListener('change', () => {
+  addFiles(els.fileInput.files);
+  els.fileInput.value = '';
+});
+
+els.text.addEventListener('paste', (e) => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (files.length) {
+    e.preventDefault();
+    addFiles(files);
+  }
+});
+
+let dragDepth = 0;
+els.chatScreen.addEventListener('dragenter', (e) => {
+  if (![...e.dataTransfer.types].includes('Files')) return;
+  dragDepth++;
+  els.drop.hidden = false;
+});
+els.chatScreen.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) els.drop.hidden = true;
+});
+els.chatScreen.addEventListener('dragover', (e) => e.preventDefault());
+els.chatScreen.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  els.drop.hidden = true;
+  addFiles(e.dataTransfer.files);
+});
+
+function addFiles(list) {
+  for (const file of list) {
+    if (!ACCEPTED.includes(file.type)) {
+      toast(`${file.name}: only photos (JPEG, PNG, GIF, WebP) and videos (MP4, MOV, WebM) can be sent.`);
+      continue;
+    }
+    if (state.pending.length >= 10) {
+      toast('You can send up to 10 files at once.');
+      break;
+    }
+    const url = URL.createObjectURL(file);
+    const el = document.createElement('div');
+    el.className = 'tray-item';
+    let preview;
+    if (file.type.startsWith('image/')) {
+      preview = document.createElement('img');
+      preview.alt = file.name;
+    } else {
+      preview = document.createElement('video');
+      preview.muted = true;
+      preview.preload = 'metadata';
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = '▶ video';
+      el.append(badge);
+    }
+    preview.src = url;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'remove';
+    remove.textContent = '×';
+    remove.title = `Remove ${file.name}`;
+    const item = { file, url, el };
+    remove.addEventListener('click', () => {
+      if (!state.sending) removeFromTray(item);
+    });
+    el.prepend(preview);
+    el.append(remove);
+    els.tray.append(el);
+    state.pending.push(item);
+  }
+  els.tray.hidden = state.pending.length === 0;
+  els.text.focus();
+}
+
+function removeFromTray(item) {
+  URL.revokeObjectURL(item.url);
+  item.el.remove();
+  state.pending = state.pending.filter((p) => p !== item);
+  els.tray.hidden = state.pending.length === 0;
+}
+
+function clearTray() {
+  for (const item of [...state.pending]) removeFromTray(item);
+}
+
+// ---------- small things ----------
+
+function openLightbox(src, alt) {
+  els.lightboxImg.src = src;
+  els.lightboxImg.alt = alt;
+  els.lightbox.hidden = false;
+}
+els.lightbox.addEventListener('click', () => {
+  els.lightbox.hidden = true;
+  els.lightboxImg.removeAttribute('src');
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !els.lightbox.hidden) els.lightbox.click();
+});
+
+// ---------- invites ----------
+
+function inviteLink(room) {
+  return `${location.origin}/#${room}`;
+}
+
+// On phones, open the share sheet (WhatsApp, SMS...). Elsewhere, copy the link.
+async function shareInvite(room) {
+  const url = inviteLink(room);
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  if (navigator.share && coarse) {
+    try {
+      await navigator.share({ title: `Join #${room} on Yomate`, text: `Chat with me in #${room} on Yomate`, url });
+      return;
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('Invite link copied. Paste it in WhatsApp, SMS or email.');
+  } catch {
+    toast(url);
+  }
+}
+
+els.copyLink.addEventListener('click', () => shareInvite(state.room));
+
+function updateJoinLink() {
+  const room = els.joinRoom.value.trim().toLowerCase();
+  $('join-link').textContent = inviteLink(ROOM_RE.test(room) ? room : 'your-room');
+}
+els.joinRoom.addEventListener('input', updateJoinLink);
+$('join-copy').addEventListener('click', () => {
+  const room = els.joinRoom.value.trim().toLowerCase();
+  if (!ROOM_RE.test(room)) return showJoinError('Room names use a-z, 0-9, - and _ (max 32).');
+  shareInvite(room);
+});
+
+let toastTimer;
+function toast(text) {
+  els.toast.textContent = text;
+  els.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (els.toast.hidden = true), 4000);
+}
+
+// ---------- installable app ----------
+
+let swRegistration = null;
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker
+    .register('/sw.js')
+    .then((reg) => {
+      swRegistration = reg;
+      refreshNotifyButton();
+    })
+    .catch((err) => console.warn('Service worker not registered:', err));
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data?.t === 'open-room' && ROOM_RE.test(e.data.room)) location.hash = e.data.room;
+  });
+}
+
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let installPrompt = null;
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  showInstallButtons(true);
+});
+window.addEventListener('appinstalled', () => {
+  installPrompt = null;
+  showInstallButtons(false);
+  toast('Yomate is installed. Open it from your home screen.');
+});
+if (isIOS && !standalone) showInstallButtons(true);
+
+function showInstallButtons(show) {
+  $('install').hidden = !show;
+  $('install-join').hidden = !show;
+}
+
+async function install() {
+  if (installPrompt) {
+    installPrompt.prompt();
+    await installPrompt.userChoice;
+    installPrompt = null;
+    showInstallButtons(false);
+  } else if (isIOS) {
+    toast('In Safari, tap Share, then "Add to Home Screen".');
+  }
+}
+$('install').addEventListener('click', install);
+$('install-join').addEventListener('click', install);
+
+// ---------- push notifications ----------
+
+const notifyBtn = $('notify');
+const pushSupported = 'PushManager' in window && 'Notification' in window && 'serviceWorker' in navigator;
+
+async function currentSubscription() {
+  if (!swRegistration) return null;
+  return swRegistration.pushManager.getSubscription();
+}
+
+async function refreshNotifyButton() {
+  if (!pushSupported && !(isIOS && !standalone)) return;
+  notifyBtn.hidden = false;
+  let on = false;
+  try {
+    const sub = await currentSubscription();
+    if (sub && state.room && Notification.permission === 'granted') {
+      const res = await postJson('/api/push/status', { endpoint: sub.endpoint, room: state.room });
+      on = Boolean(res.subscribed);
+    }
+  } catch {}
+  setNotifyState(on);
+}
+
+function setNotifyState(on) {
+  notifyBtn.setAttribute('aria-pressed', String(on));
+  notifyBtn.title = on ? `Notifications are on for #${state.room}. Click to turn off.` : `Turn on notifications for #${state.room}`;
+}
+
+notifyBtn.addEventListener('click', async () => {
+  if (!pushSupported) {
+    toast('To get notifications on iPhone, first add Yomate to your home screen (Share → Add to Home Screen), then open it from there.');
+    return;
+  }
+  const on = notifyBtn.getAttribute('aria-pressed') === 'true';
+  try {
+    if (on) {
+      const sub = await currentSubscription();
+      if (sub) await postJson('/api/push/unsubscribe', { endpoint: sub.endpoint, room: state.room });
+      setNotifyState(false);
+      toast(`Notifications off for #${state.room}`);
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') {
+      toast('Notifications are blocked. Allow them in your browser settings for this site.');
+      return;
+    }
+    const reg = swRegistration || (await navigator.serviceWorker.ready);
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const { publicKey } = await (await fetch('/api/push/key')).json();
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlToBytes(publicKey) });
+    }
+    const res = await postJson('/api/push/subscribe', { subscription: sub.toJSON(), room: state.room, user: state.user });
+    if (res.error) throw new Error(res.error);
+    setNotifyState(true);
+    toast(`You'll get a notification for new messages in #${state.room}.`);
+  } catch (err) {
+    toast(`Could not turn on notifications: ${err.message}`);
+  }
+});
+
+async function postJson(url, body) {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return res.json().catch(() => ({}));
+}
+
+function base64UrlToBytes(str) {
+  const b64 = str.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (str.length % 4)) % 4);
+  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+}
+
+// ---------- files shared from other apps ----------
+
+async function takeSharedFiles() {
+  if (!('caches' in window)) return;
+  try {
+    const cache = await caches.open('yomate-share');
+    const meta = await cache.match('/__share/meta');
+    if (!meta) return;
+    const { count, text } = await meta.json();
+    const files = [];
+    for (let i = 0; i < count; i++) {
+      const res = await cache.match(`/__share/${i}`);
+      if (!res) continue;
+      const blob = await res.blob();
+      files.push(new File([blob], decodeURIComponent(res.headers.get('X-Name') || 'shared'), { type: blob.type }));
+    }
+    await caches.delete('yomate-share');
+    if (files.length) addFiles(files);
+    if (text && !els.text.value) {
+      els.text.value = text;
+      autosize();
+    }
+    toast(`Ready to send to #${state.room}. Tap send.`);
+  } catch (err) {
+    console.warn('Could not read shared files', err);
+  }
+}
+
+// ---------- start (last, so everything above is defined) ----------
+
+const params = new URLSearchParams(location.search);
+const sharedLaunch = params.has('share');
+if (sharedLaunch) history.replaceState(null, '', '/');
+const roomFromHash = decodeURIComponent(location.hash.slice(1)).toLowerCase();
+const savedRoom = localStorage.getItem('yomate.room') || '';
+const firstRoom = ROOM_RE.test(roomFromHash) ? roomFromHash : ROOM_RE.test(savedRoom) ? savedRoom : '';
+if (firstRoom) els.joinRoom.value = firstRoom;
+updateJoinLink();
+els.joinName.value = state.user;
+if (state.user && firstRoom) {
+  start(state.user, firstRoom);
+} else {
+  (state.user ? els.joinRoom : els.joinName).focus();
+}
