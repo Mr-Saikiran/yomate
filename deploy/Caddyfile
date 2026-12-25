@@ -1,0 +1,32 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	# Slightly above the video limit, so the app can answer with a clear error.
+	request_body {
+		max_size 110MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	encode {
+		gzip
+		match {
+			header Content-Type text/*
+			header Content-Type application/json*
+			header Content-Type application/javascript*
+		}
+	}
+
+	# WebSocket upgrades (/ws) are proxied automatically.
+	reverse_proxy app:3000
+}
+
+# Send the bare domain's www and apex to the chat only if you want that:
+# www.techswitch.in {
+# 	redir https://chat.techswitch.in{uri}
+# }

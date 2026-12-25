@@ -1,0 +1,17 @@
+{
+  "name": "yomate",
+  "version": "1.0.0",
+  "description": "Self-hosted group chat with photos, videos and saved history. No dependencies.",
+  "type": "module",
+  "main": "src/index.js",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node --test test/*.test.js"
+  }
+}

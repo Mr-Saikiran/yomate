@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <title>Yomate Chat</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <main id="join-screen" class="join">
+    <form id="join-form" class="join-card" autocomplete="on">
+      <h1 class="brand"><img src="/favicon.svg" alt="" width="36" height="36"> yomate</h1>
+      <p class="muted">Chat with text, photos and videos. Your history is saved.</p>
+      <label>Your name
+        <input id="join-name" name="name" maxlength="32" required placeholder="e.g. Sai" autocomplete="nickname">
+      </label>
+      <label>Room
+        <input id="join-room" name="room" maxlength="32" required pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,31}" placeholder="general" value="general">
+      </label>
+      <p class="hint">Room names use letters, numbers, - and _. Share the link to invite people.</p>
+      <p id="join-error" class="error" role="alert" hidden></p>
+      <button type="submit" class="primary">Join chat</button>
+    </form>
+  </main>
+
+  <main id="chat-screen" class="chat" hidden>
+    <header class="topbar">
+      <div class="room-info">
+        <h2 id="room-title">#general</h2>
+        <button id="online-toggle" class="link" type="button" aria-expanded="false">0 online</button>
+      </div>
+      <div class="actions">
+        <button id="copy-link" type="button" class="ghost" title="Copy invite link">Copy link</button>
+        <button id="leave" type="button" class="ghost" title="Switch room or name">Switch</button>
+      </div>
+      <ul id="online-list" class="online-list" hidden></ul>
+    </header>
+
+    <div id="status" class="status" role="status" hidden></div>
+
+    <section id="messages" class="messages" aria-live="polite" aria-label="Messages">
+      <div id="load-more" class="load-more" hidden>Loading older messages…</div>
+    </section>
+
+    <div id="typing" class="typing" aria-live="polite"></div>
+
+    <div id="tray" class="tray" hidden></div>
+
+    <form id="composer" class="composer">
+      <label class="attach" title="Attach photos or videos">
+        <input id="file-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm" multiple hidden>
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5z" fill="currentColor"/></svg>
+        <span class="sr-only">Attach photos or videos</span>
+      </label>
+      <textarea id="text" rows="1" maxlength="4000" placeholder="Write a message" aria-label="Message"></textarea>
+      <button id="send" type="submit" class="primary send" title="Send">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 20.5 21 12 3 3.5 3 10l12 2-12 2z" fill="currentColor"/></svg>
+        <span class="sr-only">Send</span>
+      </button>
+    </form>
+
+    <div id="drop" class="drop" hidden>Drop photos or videos to send</div>
+  </main>
+
+  <div id="lightbox" class="lightbox" hidden>
+    <img id="lightbox-img" alt="">
+  </div>
+
+  <div id="toast" class="toast" role="alert" hidden></div>
+</body>
+</html>

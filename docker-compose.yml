@@ -1,0 +1,41 @@
+# Runs the chat app behind Caddy, which gets a free HTTPS certificate
+# for chat.techswitch.in from Let's Encrypt.
+#
+#   cp .env.example .env    # then edit it
+#   docker compose up -d --build
+
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://chat.techswitch.in}
+      TRUST_PROXY: "1"
+      MAX_IMAGE_MB: ${MAX_IMAGE_MB:-15}
+      MAX_VIDEO_MB: ${MAX_VIDEO_MB:-100}
+    volumes:
+      - chat-data:/data          # chat history (messages.log) and media files
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      DOMAIN: ${DOMAIN:-chat.techswitch.in}
+      ACME_EMAIL: ${ACME_EMAIL:-admin@techswitch.in}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  chat-data:
+  caddy-data:
+  caddy-config:

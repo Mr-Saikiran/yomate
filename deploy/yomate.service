@@ -1,0 +1,28 @@
+# systemd unit for running without Docker.
+# Copy the repo to /opt/yomate, then:
+#   sudo useradd --system --home /var/lib/yomate yomate
+#   sudo mkdir -p /var/lib/yomate && sudo chown yomate: /var/lib/yomate
+#   sudo cp deploy/yomate.service /etc/systemd/system/
+#   sudo systemctl enable --now yomate
+[Unit]
+Description=Yomate chat
+After=network.target
+
+[Service]
+User=yomate
+WorkingDirectory=/opt/yomate
+Environment=PORT=3000
+Environment=HOST=127.0.0.1
+Environment=DATA_DIR=/var/lib/yomate
+Environment=PUBLIC_ORIGIN=https://chat.techswitch.in
+Environment=TRUST_PROXY=1
+ExecStart=/usr/bin/node src/index.js
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/yomate
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
