@@ -94,3 +94,8 @@ test('notify skips the sender and drops expired subscriptions', async () => {
   assert.equal(sent[0].payload.body, '📷 Photo: beach');
   assert.deepEqual(push.subs.map((s) => s.user).sort(), ['alice', 'bob']);
 });
+
+test('voice message notification text', async () => {
+  const { notificationFor } = await import('../src/pushrules.js');
+  assert.equal(notificationFor({ id: 1, room: 'r', user: 'Sunny', kind: 'audio', text: '' }).body, '🎤 Voice message');
+});

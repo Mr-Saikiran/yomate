@@ -224,4 +224,34 @@ button.icon[aria-pressed="true"] { color: var(--accent); border-color: var(--acc
   .chat { border: 0; }
   .msg { max-width: 85%; }
   .actions { gap: 6px; }
+  #copy-link, #leave { padding: 6px 8px; }
+  .rec-bar .muted { display: none; }
 }
+
+/* Voice chat */
+.voice-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 16px; border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+}
+.voice-info { flex: 1; min-width: 0; display: grid; font-size: 13px; }
+.voice-info strong { font-size: 14px; }
+.voice-people { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-people .peer.connecting { opacity: .6; }
+.voice-people .peer.failed { color: var(--error); }
+.voice-dot { width: 10px; height: 10px; border-radius: 50%; background: #22c55e; flex: 0 0 auto; box-shadow: 0 0 0 4px rgb(34 197 94 / .2); }
+.voice-bar.idle .voice-dot { background: var(--muted); box-shadow: none; }
+button.primary.small { padding: 6px 12px; font-size: 13px; }
+#voice-btn[aria-pressed="true"] { color: #fff; background: #16a34a; border-color: #16a34a; }
+
+/* Voice messages */
+.mic { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; color: var(--muted); flex: 0 0 auto; }
+.mic:hover { background: var(--bg); color: var(--accent); }
+.mic.recording { color: #fff; background: #dc2626; }
+.rec-bar { flex: 1; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); font-size: 14px; }
+.rec-bar .muted { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-dot { width: 10px; height: 10px; border-radius: 50%; background: #dc2626; animation: blink 1s infinite; }
+#rec-time { font-variant-numeric: tabular-nums; font-weight: 600; }
+@keyframes blink { 50% { opacity: .25; } }
+.bubble audio { display: block; width: 260px; max-width: 100%; height: 40px; }
+.bubble.voice { padding: 6px 8px 4px; }

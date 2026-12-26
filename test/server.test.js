@@ -217,3 +217,65 @@ test('push: subscribers in the room get a notification, the sender does not', as
   assert.equal(pushed.length, 0);
   c.close();
 });
+
+test('voice messages: audio uploads are stored and sent as audio', async () => {
+  const WEBM = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(3000, 3)]);
+  const up = await fetch(base + '/api/upload?type=voice', { method: 'POST', body: WEBM, headers: { 'Content-Type': 'audio/webm' } });
+  assert.equal(up.status, 201);
+  const info = await up.json();
+  assert.equal(info.mime, 'audio/webm');
+  assert.equal(info.kind, 'audio');
+  assert.match(info.url, /\.weba$/);
+  const png = await fetch(base + '/api/upload?type=voice', { method: 'POST', body: PNG });
+  assert.equal(png.status, 415, 'pictures are not voice messages');
+
+  const c = new Client();
+  await c.opened;
+  c.send({ t: 'join', room: 'voicemsg', user: 'Sunny' });
+  await c.next((d) => d.t === 'joined');
+  c.send({ t: 'media', url: info.url, name: 'Voice message' });
+  const msg = await c.next((d) => d.t === 'message');
+  assert.equal(msg.message.kind, 'audio');
+  assert.equal((await fetch(base + info.url)).headers.get('content-type'), 'audio/webm');
+  c.close();
+});
+
+test('voice chat: join, signal relay, and leave on disconnect', async () => {
+  const ice = await (await fetch(base + '/api/voice/ice')).json();
+  assert.ok(ice.iceServers.length >= 1);
+
+  const a = new Client();
+  const b = new Client();
+  const c = new Client();
+  await Promise.all([a.opened, b.opened, c.opened]);
+  for (const [cl, user] of [[a, 'Sunny'], [b, 'Priya'], [c, 'Ravi']]) {
+    cl.send({ t: 'join', room: 'call', user });
+    await cl.next((d) => d.t === 'joined');
+  }
+
+  a.send({ t: 'voice-join' });
+  const aJoined = await a.next((d) => d.t === 'voice-joined');
+  assert.deepEqual(aJoined.peers, []);
+  const seen = await c.next((d) => d.t === 'voice-state');
+  assert.deepEqual(seen.participants.map((p) => p.user), ['Sunny'], 'people not in the call see who is in it');
+
+  b.send({ t: 'voice-join' });
+  const bJoined = await b.next((d) => d.t === 'voice-joined');
+  assert.deepEqual(bJoined.peers, [{ id: aJoined.you, user: 'Sunny' }]);
+
+  b.send({ t: 'voice-signal', to: aJoined.you, data: { sdp: { type: 'offer', sdp: 'v=0 test' }, evil: 1 } });
+  const relayed = await a.next((d) => d.t === 'voice-signal');
+  assert.equal(relayed.from, bJoined.you);
+  assert.equal(relayed.user, 'Priya');
+  assert.deepEqual(relayed.data, { sdp: { type: 'offer', sdp: 'v=0 test' } });
+
+  // Ravi is not in the call: signals to or from him go nowhere.
+  c.send({ t: 'voice-signal', to: aJoined.you, data: { sdp: { type: 'offer', sdp: 'x' } } });
+
+  b.close();
+  const after = await a.next((d) => d.t === 'voice-state' && d.participants.length === 1);
+  assert.deepEqual(after.participants.map((p) => p.user), ['Sunny']);
+  assert.ok(!a.inbox.some((d) => d.t === 'voice-signal'), 'no signal from Ravi');
+  a.close();
+  c.close();
+});

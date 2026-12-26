@@ -21,6 +21,7 @@ export function isPushEndpoint(endpoint) {
 // The notification for a new chat message.
 export function notificationFor(message) {
   const caption = message.text ? `: ${message.text}` : '';
-  const body = message.kind === 'image' ? `📷 Photo${caption}` : message.kind === 'video' ? `🎬 Video${caption}` : message.text;
+  const labels = { image: '📷 Photo', video: '🎬 Video', audio: '🎤 Voice message' };
+  const body = labels[message.kind] ? `${labels[message.kind]}${caption}` : message.text;
   return { title: `${message.user} in #${message.room}`, body: body.slice(0, 180), room: message.room, id: message.id };
 }

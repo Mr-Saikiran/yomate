@@ -5,6 +5,8 @@ A small, self-hosted group chat. People can send text, photos and videos, and th
 - Rooms: share a link such as `https://chat.techswitch.in/#family` to invite people.
 - Photos (JPEG, PNG, GIF, WebP, up to 15 MB) and videos (MP4, MOV, WebM, up to 100 MB). Add them with the paperclip button, by drag and drop, or by pasting.
 - Chat history is saved and survives restarts. Older messages load when you scroll up.
+- **Voice messages:** tap the mic, speak, then tap send (up to 5 minutes).
+- **Voice chat:** tap the headset button to talk live with up to 8 people in a room. Audio goes directly between the browsers (WebRTC). The server only passes the call setup along.
 - Shows who is online and who is typing, and reconnects on its own when the connection drops.
 - Works on phones and desktops, in light and dark mode.
 - **Installs as an app** on Android, iPhone, Windows, macOS and ChromeOS. It gets its own icon and window, opens offline, sends push notifications even when closed, and appears in the Android share sheet, so you can share photos and videos from the gallery straight into a room.
@@ -62,6 +64,8 @@ To get notifications, tap the bell in a room. Each room is turned on separately.
 | `TRUST_PROXY` | off | Set to `1` behind Caddy or nginx, so rate limits use the real client IP |
 | `MAX_IMAGE_MB` | `15` | Largest photo |
 | `MAX_VIDEO_MB` | `100` | Largest video |
+| `MAX_AUDIO_MB` | `10` | Largest voice message |
+| `ICE_SERVERS` | (empty) | Extra servers for voice chat as JSON, for example a TURN server for very strict networks: `[{"urls":"turn:turn.example.com:3478","username":"u","credential":"p"}]` |
 | `VAPID_SUBJECT` | `mailto:admin@techswitch.in` | Contact address that push services see |
 
 ## Deploy on techswitch.in
@@ -101,3 +105,9 @@ The full message protocol is described at the top of `src/chat.js`.
 - There are no accounts or passwords. Anyone who knows a room name can read it and post in it. Use room names that are hard to guess for private chats, or put the site behind a login, such as Cloudflare Access or Caddy `basic_auth`.
 - Messages cannot be edited or deleted from the app.
 - It is one process with the room index in memory. That works for families, teams and small communities, not for millions of messages.
+
+## Voice chat notes
+
+- The browser asks for microphone access the first time. That needs HTTPS, which both deploys set up.
+- Calls use public STUN servers (Cloudflare and Google) to connect people directly. A few strict networks, such as some offices and mobile carriers, block direct connections. Those people need a TURN server, set with `ICE_SERVERS`. Cloudflare Realtime TURN or a self-hosted coturn both work.
+- Everyone sends audio to everyone else, so calls are limited to 8 people.

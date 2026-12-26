@@ -19,6 +19,8 @@
 //   { t: 'typing',   user }
 //   { t: 'error',    error }
 
+import { MAX_VOICE, cleanSignal, newPeerId } from './voice.js';
+
 export const ROOM_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const MAX_TEXT = 4000;
 const MAX_NAME = 32;
@@ -77,7 +79,7 @@ export class ChatHub {
   }
 
   connect(ws) {
-    const client = { ws, user: null, room: null, limiter: new RateLimiter(10, 2), lastTyping: 0 };
+    const client = { ws, id: newPeerId(), user: null, room: null, voice: false, limiter: new RateLimiter(10, 2), signals: new RateLimiter(200, 50), lastTyping: 0 };
     ws.on('message', (text) => {
       this.#onMessage(client, text).catch((err) => {
         console.error('chat error:', err);
@@ -110,6 +112,12 @@ export class ChatHub {
         return this.#history(client, data);
       case 'typing':
         return this.#typing(client);
+      case 'voice-join':
+        return this.#voiceJoin(client);
+      case 'voice-leave':
+        return this.#voiceLeave(client);
+      case 'voice-signal':
+        return this.#voiceSignal(client, data);
       default:
         return this.#send(client, { t: 'error', error: 'Unknown message type' });
     }
@@ -129,18 +137,58 @@ export class ChatHub {
     members.add(client);
 
     const { messages, hasMore } = await this.store.history(room, { limit: this.pageSize });
-    this.#send(client, { t: 'joined', room, user, messages, hasMore, online: this.online(room) });
+    this.#send(client, { t: 'joined', room, user, messages, hasMore, online: this.online(room), voice: this.voiceParticipants(room) });
     this.#broadcast(room, { t: 'presence', online: this.online(room) });
   }
 
   #leave(client) {
     const { room } = client;
     if (!room) return;
+    const wasInVoice = client.voice;
+    client.voice = false;
     const members = this.rooms.get(room);
     members?.delete(client);
     client.room = null;
     if (members && members.size === 0) this.rooms.delete(room);
-    else this.#broadcast(room, { t: 'presence', online: this.online(room) });
+    else {
+      this.#broadcast(room, { t: 'presence', online: this.online(room) });
+      if (wasInVoice) this.#broadcast(room, { t: 'voice-state', participants: this.voiceParticipants(room) });
+    }
+  }
+
+  // ---- live voice chat (see src/voice.js)
+
+  voiceParticipants(room) {
+    return [...(this.rooms.get(room) || [])].filter((c) => c.voice).map((c) => ({ id: c.id, user: c.user }));
+  }
+
+  #voiceJoin(client) {
+    const room = client.room;
+    const peers = this.voiceParticipants(room).filter((p) => p.id !== client.id);
+    if (!client.voice && peers.length >= MAX_VOICE) {
+      return this.#send(client, { t: 'error', error: `Voice chat is full (${MAX_VOICE} people)` });
+    }
+    client.voice = true;
+    this.#send(client, { t: 'voice-joined', you: client.id, peers });
+    this.#broadcast(room, { t: 'voice-state', participants: this.voiceParticipants(room) });
+  }
+
+  #voiceLeave(client) {
+    if (!client.voice) return;
+    client.voice = false;
+    this.#broadcast(client.room, { t: 'voice-state', participants: this.voiceParticipants(client.room) });
+  }
+
+  #voiceSignal(client, data) {
+    if (!client.voice || !client.signals.take()) return;
+    const signal = cleanSignal(data.data);
+    if (!signal || typeof data.to !== 'string') return;
+    for (const c of this.rooms.get(client.room) || []) {
+      if (c.id === data.to && c.voice) {
+        this.#send(c, { t: 'voice-signal', from: client.id, user: client.user, data: signal });
+        return;
+      }
+    }
   }
 
   async #text(client, data) {

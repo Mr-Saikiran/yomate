@@ -23,6 +23,7 @@
     "PUBLIC_ORIGIN": "https://chat.techswitch.in",
     "MAX_IMAGE_MB": "15",
     "MAX_VIDEO_MB": "95",
+    "MAX_AUDIO_MB": "10",
     "VAPID_SUBJECT": "mailto:admin@techswitch.in"
     // VAPID_PUBLIC_KEY and VAPID_PRIVATE_JWK are secrets, set by scripts/deploy-cloudflare.sh.
   },

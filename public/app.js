@@ -87,6 +87,8 @@ function start(name, room) {
 }
 
 function disconnect() {
+  leaveVoice();
+  cancelRecording();
   state.joined = false;
   clearTimeout(state.retryTimer);
   if (state.ws) {
@@ -135,6 +137,7 @@ function connect() {
   };
   ws.onclose = () => {
     state.joined = false;
+    closeAllPeers(); // voice.wanted stays, so the call resumes after reconnecting
     state.ws = null;
     setStatus('Connection lost. Reconnecting…');
     const delay = Math.min(10000, 500 * 2 ** state.retry++) + Math.random() * 500;
@@ -182,6 +185,15 @@ function handle(data) {
     case 'typing':
       showTyping(data.user);
       break;
+    case 'voice-joined':
+      onVoiceJoined(data);
+      break;
+    case 'voice-state':
+      onVoiceState(data.participants);
+      break;
+    case 'voice-signal':
+      onVoiceSignal(data);
+      break;
     case 'error':
       if (!state.joined) {
         // A join was refused: go back to the join form.
@@ -215,6 +227,8 @@ function resetMessages() {
 
 function onJoined(data) {
   renderOnline(data.online);
+  onVoiceState(data.voice || []);
+  if (voice.wanted) send({ t: 'voice-join' }); // back after a reconnect
   const msgs = data.messages;
   // After a reconnect, keep what is on screen if the new page joins up with it.
   const joinsUp = msgs.some((m) => state.ids.has(m.id));
@@ -346,7 +360,16 @@ function renderMessage(m, prev) {
   const bubble = document.createElement('div');
   bubble.className = 'bubble';
 
-  if (m.kind === 'image' || m.kind === 'video') {
+  if (m.kind === 'audio') {
+    bubble.classList.add('voice');
+    bubble.append(voicePlayer(m.media.url));
+    if (m.text) {
+      const caption = document.createElement('div');
+      caption.className = 'caption';
+      appendLinkified(caption, m.text);
+      bubble.append(caption);
+    }
+  } else if (m.kind === 'image' || m.kind === 'video') {
     bubble.classList.add('media');
     if (m.kind === 'image') {
       const img = document.createElement('img');
@@ -479,6 +502,7 @@ function autosize() {
 els.composer.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (state.sending) return;
+  if (rec.recorder) return finishRecording(true);
   const text = els.text.value.trim();
   if (!text && !state.pending.length) return;
   if (!state.joined) return toast('Not connected yet. Try again in a moment.');
@@ -521,15 +545,15 @@ function cid() {
   return Math.random().toString(36).slice(2, 12);
 }
 
-function upload(item) {
+function upload(item, { voiceMessage = false } = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const bar = document.createElement('progress');
     bar.max = 100;
     bar.value = 0;
-    item.el.querySelector('.badge')?.remove();
-    item.el.append(bar);
-    xhr.open('POST', '/api/upload');
+    item.el?.querySelector('.badge')?.remove();
+    item.el?.append(bar);
+    xhr.open('POST', voiceMessage ? '/api/upload?type=voice' : '/api/upload');
     xhr.setRequestHeader('Content-Type', item.file.type || 'application/octet-stream');
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) bar.value = Math.round((e.loaded / e.total) * 100);
@@ -848,6 +872,293 @@ async function takeSharedFiles() {
     console.warn('Could not read shared files', err);
   }
 }
+
+// ---------- voice messages ----------
+
+const rec = { recorder: null, stream: null, chunks: [], started: 0, timer: null, send: false };
+const micBtn = $('mic');
+const recBar = $('rec-bar');
+
+function pickAudioType() {
+  if (!window.MediaRecorder) return null;
+  for (const type of ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm']) {
+    if (MediaRecorder.isTypeSupported(type)) return type;
+  }
+  return '';
+}
+
+micBtn.addEventListener('click', () => (rec.recorder ? finishRecording(true) : startRecording()));
+$('rec-cancel').addEventListener('click', () => cancelRecording());
+
+async function startRecording() {
+  if (!state.joined) return toast('Not connected yet. Try again in a moment.');
+  const type = pickAudioType();
+  if (type === null || !navigator.mediaDevices?.getUserMedia) return toast('This browser cannot record audio.');
+  try {
+    rec.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  } catch {
+    return toast('Microphone access was blocked. Allow it in your browser settings for this site.');
+  }
+  rec.chunks = [];
+  rec.recorder = new MediaRecorder(rec.stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : undefined);
+  rec.recorder.ondataavailable = (e) => e.data.size && rec.chunks.push(e.data);
+  rec.recorder.onstop = onRecordingStopped;
+  rec.recorder.start(1000);
+  rec.started = Date.now();
+  rec.timer = setInterval(updateRecTime, 250);
+  updateRecTime();
+  els.text.hidden = true;
+  recBar.hidden = false;
+  micBtn.classList.add('recording');
+  micBtn.title = 'Stop and send';
+}
+
+function updateRecTime() {
+  const secs = Math.floor((Date.now() - rec.started) / 1000);
+  $('rec-time').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  if (secs >= 300) finishRecording(true); // 5 minutes at most
+}
+
+function finishRecording(sendIt) {
+  if (!rec.recorder) return;
+  rec.send = sendIt;
+  if (rec.recorder.state !== 'inactive') rec.recorder.stop();
+  else onRecordingStopped();
+}
+
+function cancelRecording() {
+  finishRecording(false);
+}
+
+async function onRecordingStopped() {
+  const recorder = rec.recorder;
+  clearInterval(rec.timer);
+  rec.stream?.getTracks().forEach((t) => t.stop());
+  rec.recorder = null;
+  rec.stream = null;
+  els.text.hidden = false;
+  recBar.hidden = true;
+  micBtn.classList.remove('recording');
+  micBtn.title = 'Record a voice message';
+  const duration = (Date.now() - rec.started) / 1000;
+  if (!rec.send || !recorder) return;
+  if (duration < 0.7) return toast('Too short. Tap the mic, speak, then tap send.');
+  const type = (recorder.mimeType || rec.chunks[0]?.type || 'audio/webm').split(';')[0];
+  const blob = new Blob(rec.chunks, { type });
+  const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
+  const file = new File([blob], `voice-message.${ext}`, { type });
+  state.sending = true;
+  els.send.disabled = true;
+  try {
+    const result = await upload({ file }, { voiceMessage: true });
+    send({ t: 'media', url: result.url, name: 'Voice message', cid: cid() });
+  } catch (err) {
+    toast(`Voice message not sent: ${err.message}`);
+  } finally {
+    state.sending = false;
+    els.send.disabled = false;
+  }
+}
+
+// An <audio> player. Recordings from Chrome have no length in their header,
+// so the browser is nudged to find it before the first play.
+function voicePlayer(url) {
+  const audio = document.createElement('audio');
+  audio.src = url;
+  audio.controls = true;
+  audio.preload = 'metadata';
+  audio.addEventListener('loadedmetadata', function fixDuration() {
+    if (audio.duration !== Infinity) return;
+    audio.removeEventListener('loadedmetadata', fixDuration);
+    audio.currentTime = 1e101;
+    audio.addEventListener('timeupdate', function reset() {
+      audio.removeEventListener('timeupdate', reset);
+      audio.currentTime = 0;
+    });
+  });
+  return audio;
+}
+
+// ---------- live voice chat (WebRTC) ----------
+
+const voice = {
+  wanted: false, // the user is in the call (survives reconnects)
+  you: null,
+  stream: null,
+  muted: false,
+  peers: new Map(), // id -> { pc, user, audio, pending: [] }
+  participants: [],
+  ice: null,
+};
+const voiceBtn = $('voice-btn');
+const voiceBar = $('voice-bar');
+
+voiceBtn.addEventListener('click', () => (voice.wanted ? leaveVoice() : joinVoice()));
+$('voice-action').addEventListener('click', () => (voice.wanted ? leaveVoice() : joinVoice()));
+$('voice-mute').addEventListener('click', () => {
+  voice.muted = !voice.muted;
+  voice.stream?.getAudioTracks().forEach((t) => (t.enabled = !voice.muted));
+  renderVoice();
+});
+
+async function iceConfig() {
+  if (!voice.ice) {
+    try {
+      voice.ice = (await (await fetch('/api/voice/ice')).json()).iceServers;
+    } catch {
+      voice.ice = [{ urls: 'stun:stun.cloudflare.com:3478' }];
+    }
+  }
+  return voice.ice;
+}
+
+async function joinVoice() {
+  if (!state.joined) return toast('Not connected yet. Try again in a moment.');
+  if (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) return toast('This browser does not support voice chat.');
+  try {
+    voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch {
+    return toast('Microphone access was blocked. Allow it in your browser settings for this site.');
+  }
+  await iceConfig();
+  voice.wanted = true;
+  voice.muted = false;
+  send({ t: 'voice-join' });
+  renderVoice();
+}
+
+function leaveVoice() {
+  if (!voice.wanted) return;
+  voice.wanted = false;
+  send({ t: 'voice-leave' });
+  closeAllPeers();
+  voice.stream?.getTracks().forEach((t) => t.stop());
+  voice.stream = null;
+  voice.you = null;
+  renderVoice();
+}
+
+function closeAllPeers() {
+  for (const id of [...voice.peers.keys()]) closePeer(id);
+}
+
+function closePeer(id) {
+  const peer = voice.peers.get(id);
+  if (!peer) return;
+  peer.pc.close();
+  peer.audio.remove();
+  voice.peers.delete(id);
+}
+
+function onVoiceJoined({ you, peers }) {
+  if (!voice.wanted) return send({ t: 'voice-leave' });
+  voice.you = you;
+  // The newcomer calls everyone already in the voice chat.
+  for (const p of peers) createPeer(p.id, p.user, true);
+  renderVoice();
+}
+
+function onVoiceState(participants) {
+  voice.participants = participants;
+  const ids = new Set(participants.map((p) => p.id));
+  for (const id of [...voice.peers.keys()]) if (!ids.has(id)) closePeer(id);
+  renderVoice();
+}
+
+function createPeer(id, user, initiator) {
+  const pc = new RTCPeerConnection({ iceServers: voice.ice || [] });
+  const audio = document.createElement('audio');
+  audio.autoplay = true;
+  audio.playsInline = true;
+  $('voice-audio').append(audio);
+  const peer = { pc, user, audio, pending: [] };
+  voice.peers.set(id, peer);
+
+  voice.stream?.getTracks().forEach((t) => pc.addTrack(t, voice.stream));
+  pc.onicecandidate = (e) => {
+    if (e.candidate) send({ t: 'voice-signal', to: id, data: { candidate: e.candidate.toJSON() } });
+  };
+  pc.ontrack = (e) => {
+    audio.srcObject = e.streams[0];
+    audio.play().catch(() => {});
+  };
+  pc.onconnectionstatechange = () => {
+    renderVoice();
+    if (pc.connectionState === 'failed') pc.restartIce?.();
+  };
+  if (initiator) {
+    pc.onnegotiationneeded = async () => {
+      try {
+        await pc.setLocalDescription(await pc.createOffer());
+        send({ t: 'voice-signal', to: id, data: { sdp: pc.localDescription.toJSON() } });
+      } catch (err) {
+        console.warn('voice offer failed', err);
+      }
+    };
+  }
+  return peer;
+}
+
+async function onVoiceSignal({ from, user, data }) {
+  if (!voice.wanted || from === voice.you) return;
+  const peer = voice.peers.get(from) || createPeer(from, user, false);
+  const { pc } = peer;
+  try {
+    if (data.sdp) {
+      await pc.setRemoteDescription(data.sdp);
+      for (const c of peer.pending.splice(0)) await pc.addIceCandidate(c).catch(() => {});
+      if (data.sdp.type === 'offer') {
+        await pc.setLocalDescription(await pc.createAnswer());
+        send({ t: 'voice-signal', to: from, data: { sdp: pc.localDescription.toJSON() } });
+      }
+    } else if (data.candidate) {
+      if (pc.remoteDescription) await pc.addIceCandidate(data.candidate).catch(() => {});
+      else peer.pending.push(data.candidate);
+    }
+  } catch (err) {
+    console.warn('voice signal failed', err);
+  }
+}
+
+function renderVoice() {
+  const people = voice.participants;
+  voiceBtn.setAttribute('aria-pressed', String(voice.wanted));
+  voiceBtn.title = voice.wanted ? 'Leave the voice chat' : 'Start or join the voice chat in this room';
+  if (!voice.wanted && !people.length) {
+    voiceBar.hidden = true;
+    return;
+  }
+  voiceBar.hidden = false;
+  voiceBar.classList.toggle('idle', !voice.wanted);
+  $('voice-title').textContent = voice.wanted ? (voice.muted ? 'In voice chat · muted' : 'In voice chat') : 'Voice chat is on';
+  const list = $('voice-people');
+  list.replaceChildren();
+  const names = people.length ? people : voice.wanted ? [{ id: voice.you, user: state.user }] : [];
+  names.forEach((p, i) => {
+    const span = document.createElement('span');
+    span.className = 'peer';
+    const peer = voice.peers.get(p.id);
+    const st = peer?.pc.connectionState;
+    if (p.id === voice.you) span.textContent = 'You';
+    else {
+      span.textContent = p.user;
+      if (voice.wanted && st !== 'connected') span.classList.add(st === 'failed' ? 'failed' : 'connecting');
+      if (st) span.dataset.state = st;
+    }
+    list.append(span);
+    if (i < names.length - 1) list.append(', ');
+  });
+  if (voice.wanted && people.length <= 1) list.append(' · waiting for others to join');
+  $('voice-mute').hidden = !voice.wanted;
+  $('voice-mute').textContent = voice.muted ? 'Unmute' : 'Mute';
+  const action = $('voice-action');
+  action.textContent = voice.wanted ? 'Leave' : 'Join voice';
+  action.className = voice.wanted ? 'ghost small' : 'primary small';
+}
+
+window.addEventListener('pagehide', () => {
+  if (voice.wanted) send({ t: 'voice-leave' });
+});
 
 // ---------- start (last, so everything above is defined) ----------
 

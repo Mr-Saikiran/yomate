@@ -33,3 +33,13 @@ test('sniff works on plain Uint8Arrays too (Cloudflare Worker)', () => {
   assert.equal(sniff(new TextEncoder().encode('\0\0\0\x18ftypisom\0\0\0\0')), 'mp4');
   assert.equal(sniff(new TextEncoder().encode('<svg></svg>')), null);
 });
+
+test('voice uploads keep only audio containers', async () => {
+  const { storedExtension } = await import('../src/filetypes.js');
+  assert.equal(storedExtension('webm', true), 'weba');
+  assert.equal(storedExtension('mp4', true), 'm4a');
+  assert.equal(storedExtension('ogg', true), 'ogg');
+  assert.equal(storedExtension('png', true), null);
+  assert.equal(storedExtension('webm', false), 'webm');
+  assert.equal(sniff(Buffer.from('OggS\0\x02\0\0\0\0\0\0')), 'ogg');
+});

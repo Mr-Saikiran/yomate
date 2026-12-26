@@ -4,7 +4,7 @@
 //   - shows push notifications, even when the app is closed
 //   - receives photos and videos shared from other apps (Android share sheet)
 
-const VERSION = 'yomate-v2';
+const VERSION = 'yomate-v3';
 const SHELL = ['/', '/app.js', '/style.css', '/favicon.svg', '/manifest.webmanifest', '/icons/icon-192.png'];
 const MEDIA_CACHE = 'yomate-media';
 const SHARE_CACHE = 'yomate-share';

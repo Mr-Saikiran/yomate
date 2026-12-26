@@ -62,11 +62,26 @@
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22zm7-6V11a7 7 0 0 0-5.5-6.84V3a1.5 1.5 0 0 0-3 0v1.16A7 7 0 0 0 5 11v5l-2 2v1h18v-1z" fill="currentColor"/></svg>
           <span class="sr-only">Notifications</span>
         </button>
+        <button id="voice-btn" type="button" class="ghost icon" title="Start or join the voice chat in this room" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3a9 9 0 0 0-9 9v6a3 3 0 0 0 3 3h2v-8H5v-1a7 7 0 0 1 14 0v1h-3v8h2a3 3 0 0 0 3-3v-6a9 9 0 0 0-9-9z" fill="currentColor"/></svg>
+          <span class="sr-only">Voice chat</span>
+        </button>
         <button id="copy-link" type="button" class="ghost" title="Invite people to this room">Invite</button>
         <button id="leave" type="button" class="ghost" title="Switch room or name">Switch</button>
       </div>
       <ul id="online-list" class="online-list" hidden></ul>
     </header>
+
+    <div id="voice-bar" class="voice-bar" hidden>
+      <span class="voice-dot" aria-hidden="true"></span>
+      <div class="voice-info">
+        <strong id="voice-title">Voice chat</strong>
+        <span id="voice-people" class="voice-people"></span>
+      </div>
+      <button id="voice-mute" type="button" class="ghost small" hidden>Mute</button>
+      <button id="voice-action" type="button" class="primary small">Join voice</button>
+    </div>
+    <div id="voice-audio" hidden></div>
 
     <div id="status" class="status" role="status" hidden></div>
 
@@ -85,6 +100,16 @@
         <span class="sr-only">Attach photos or videos</span>
       </label>
       <textarea id="text" rows="1" maxlength="4000" placeholder="Write a message" aria-label="Message"></textarea>
+      <div id="rec-bar" class="rec-bar" hidden>
+        <span class="rec-dot" aria-hidden="true"></span>
+        <span id="rec-time">0:00</span>
+        <span class="muted">Recording voice message…</span>
+        <button id="rec-cancel" type="button" class="ghost small">Cancel</button>
+      </div>
+      <button id="mic" type="button" class="mic" title="Record a voice message">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z" fill="currentColor"/></svg>
+        <span class="sr-only">Record a voice message</span>
+      </button>
       <button id="send" type="submit" class="primary send" title="Send">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 20.5 21 12 3 3.5 3 10l12 2-12 2z" fill="currentColor"/></svg>
         <span class="sr-only">Send</span>

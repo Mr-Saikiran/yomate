@@ -12,6 +12,7 @@ import { MessageStore } from './store.js';
 import { MediaStore } from './media.js';
 import { ChatHub, cleanName, cleanRoom } from './chat.js';
 import { PushService } from './webpush.js';
+import { iceServers } from './voice.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -89,7 +90,7 @@ export async function createChatServer(config) {
       }
       if (!takeUpload(clientIp(req))) return json(res, 429, { error: 'Too many uploads. Wait a minute.' }, true);
       try {
-        const saved = await media.save(req);
+        const saved = await media.save(req, { voice: url.searchParams.get('type') === 'voice' });
         return json(res, 201, saved);
       } catch (err) {
         if (!err.status) throw err;
@@ -108,6 +109,10 @@ export async function createChatServer(config) {
       const before = Number(url.searchParams.get('before')) || Infinity;
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || config.historyPageSize));
       return json(res, 200, await store.history(room, { before, limit }));
+    }
+
+    if (req.method === 'GET' && pathname === '/api/voice/ice') {
+      return json(res, 200, { iceServers: iceServers(config.iceServers) });
     }
 
     if (req.method === 'GET' && pathname === '/api/push/key') {

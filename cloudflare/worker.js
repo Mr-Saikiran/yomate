@@ -11,7 +11,8 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import { cleanName, cleanRoom } from '../src/chat.js';
-import { TYPES, MEDIA_NAME, sniff, parseRange } from '../src/filetypes.js';
+import { TYPES, MEDIA_NAME, sniff, parseRange, storedExtension, limitFor, UPLOAD_ERROR, VOICE_ERROR } from '../src/filetypes.js';
+import { MAX_VOICE, cleanSignal, iceServers, newPeerId } from '../src/voice.js';
 import { isPushEndpoint, notificationFor } from '../src/pushrules.js';
 import { sendPush, b64urlDecode } from './webpush.js';
 
@@ -27,8 +28,9 @@ export default {
     const path = url.pathname;
     try {
       if (path === '/ws') return await openSocket(request, env, url);
-      if (path === '/api/upload') return await upload(request, env);
+      if (path === '/api/upload') return await upload(request, env, url.searchParams.get('type') === 'voice');
       if (path.startsWith('/media/') && (request.method === 'GET' || request.method === 'HEAD')) return await serveMedia(request, env, path.slice(7));
+      if (path === '/api/voice/ice' && request.method === 'GET') return json(200, { iceServers: iceServers(env.ICE_SERVERS) });
       if (path === '/api/push/key' && request.method === 'GET') {
         return env.VAPID_PUBLIC_KEY ? json(200, { publicKey: env.VAPID_PUBLIC_KEY }) : json(503, { error: 'Notifications are not set up on this server' });
       }
@@ -106,7 +108,7 @@ function checkSubscription(sub) {
 
 const uploadsByIp = new Map(); // per isolate, a soft limit
 
-async function upload(request, env) {
+async function upload(request, env, voice) {
   if (request.method !== 'POST') return json(405, { error: 'Use POST' });
   if (!originAllowed(request, env)) return json(403, { error: 'Forbidden' });
 
@@ -119,9 +121,8 @@ async function upload(request, env) {
 
   const size = Number(request.headers.get('Content-Length'));
   if (!Number.isInteger(size) || size <= 0) return json(411, { error: 'Content-Length is required' });
-  const maxImage = mb(env.MAX_IMAGE_MB, 15);
-  const maxVideo = mb(env.MAX_VIDEO_MB, 95);
-  if (size > Math.max(maxImage, maxVideo)) return json(413, { error: 'File is too large' });
+  const limits = { image: mb(env.MAX_IMAGE_MB, 15), video: mb(env.MAX_VIDEO_MB, 95), audio: mb(env.MAX_AUDIO_MB, 10) };
+  if (size > (voice ? limits.audio : Math.max(limits.image, limits.video, limits.audio))) return json(413, { error: 'File is too large' });
 
   // Read the first bytes to find the real file type.
   const reader = request.body.getReader();
@@ -139,13 +140,13 @@ async function upload(request, env) {
     head.set(c, at);
     at += c.length;
   }
-  const ext = sniff(head);
+  const ext = storedExtension(sniff(head), voice);
   if (!ext) {
     reader.cancel().catch(() => {});
-    return json(415, { error: 'Only JPEG, PNG, GIF, WebP, MP4, MOV and WebM files are allowed' });
+    return json(415, { error: voice ? VOICE_ERROR : UPLOAD_ERROR });
   }
   const type = TYPES[ext];
-  if (size > (type.kind === 'image' ? maxImage : maxVideo)) {
+  if (size > limitFor(type.kind, limits)) {
     reader.cancel().catch(() => {});
     return json(413, { error: 'File is too large' });
   }
@@ -326,7 +327,7 @@ export class ChatRoom extends DurableObject {
     const room = new URL(request.url).searchParams.get('room');
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ room, user: null });
+    server.serializeAttachment({ room, user: null, id: newPeerId(), voice: false });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -349,6 +350,9 @@ export class ChatRoom extends DurableObject {
       if (data.t === 'media') return await this.mediaMessage(ws, info, data);
       if (data.t === 'history') return this.olderPage(ws, info, data);
       if (data.t === 'typing') return this.typing(ws, info);
+      if (data.t === 'voice-join') return this.voiceJoin(ws, info);
+      if (data.t === 'voice-leave') return this.voiceLeave(ws, info);
+      if (data.t === 'voice-signal') return this.voiceSignal(ws, info, data);
       this.send(ws, { t: 'error', error: 'Unknown message type' });
     } catch (err) {
       console.error(err);
@@ -361,12 +365,54 @@ export class ChatRoom extends DurableObject {
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, 'bye');
     } catch {}
-    this.broadcast({ t: 'presence', online: this.online(ws) }, ws);
+    this.gone(ws);
   }
 
   async webSocketError(ws) {
     this.limits.delete(ws);
+    this.gone(ws);
+  }
+
+  gone(ws) {
+    const info = ws.deserializeAttachment() || {};
     this.broadcast({ t: 'presence', online: this.online(ws) }, ws);
+    if (info.voice) this.broadcast({ t: 'voice-state', participants: this.voiceParticipants(ws) }, ws);
+  }
+
+  // ---- live voice chat (see src/voice.js)
+
+  voiceParticipants(except) {
+    const out = [];
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === except || ws.readyState !== WebSocket.OPEN) continue;
+      const info = ws.deserializeAttachment();
+      if (info?.voice && info.user) out.push({ id: info.id, user: info.user });
+    }
+    return out;
+  }
+
+  voiceJoin(ws, info) {
+    const peers = this.voiceParticipants(ws);
+    if (!info.voice && peers.length >= MAX_VOICE) return this.send(ws, { t: 'error', error: `Voice chat is full (${MAX_VOICE} people)` });
+    ws.serializeAttachment({ ...info, voice: true });
+    this.send(ws, { t: 'voice-joined', you: info.id, peers });
+    this.broadcast({ t: 'voice-state', participants: this.voiceParticipants() });
+  }
+
+  voiceLeave(ws, info) {
+    if (!info.voice) return;
+    ws.serializeAttachment({ ...info, voice: false });
+    this.broadcast({ t: 'voice-state', participants: this.voiceParticipants() });
+  }
+
+  voiceSignal(ws, info, data) {
+    if (!info.voice) return;
+    const signal = cleanSignal(data.data);
+    if (!signal || typeof data.to !== 'string') return;
+    for (const other of this.ctx.getWebSockets()) {
+      const o = other.deserializeAttachment();
+      if (o?.id === data.to && o.voice) return this.send(other, { t: 'voice-signal', from: info.id, user: info.user, data: signal });
+    }
   }
 
   // ---- protocol
@@ -377,10 +423,10 @@ export class ChatRoom extends DurableObject {
     if (!room) return this.send(ws, { t: 'error', error: 'Room names use a-z, 0-9, - and _ (max 32)' });
     if (!user) return this.send(ws, { t: 'error', error: 'Pick a name of 1 to 32 characters' });
     if (room !== info.room) return this.send(ws, { t: 'error', error: 'Reconnect to switch rooms' });
-    ws.serializeAttachment({ room, user });
+    ws.serializeAttachment({ ...info, room, user });
     const { messages, hasMore } = this.history(room, 0, PAGE);
     const online = this.online();
-    this.send(ws, { t: 'joined', room, user, messages, hasMore, online });
+    this.send(ws, { t: 'joined', room, user, messages, hasMore, online, voice: this.voiceParticipants() });
     this.broadcast({ t: 'presence', online });
   }
 

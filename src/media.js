@@ -10,16 +10,17 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rename, stat, unlink } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { TYPES, MEDIA_NAME, sniff, parseRange } from './filetypes.js';
+import { TYPES, MEDIA_NAME, sniff, parseRange, storedExtension, limitFor, UPLOAD_ERROR, VOICE_ERROR } from './filetypes.js';
 
 export { TYPES, MEDIA_NAME, sniff, parseRange };
 
 export class MediaStore {
-  constructor(dir, { maxImageBytes, maxVideoBytes }) {
+  constructor(dir, { maxImageBytes, maxVideoBytes, maxAudioBytes = 10 * 1024 * 1024 }) {
     this.dir = dir;
     this.tmpDir = path.join(dir, 'tmp');
     this.maxImageBytes = maxImageBytes;
     this.maxVideoBytes = maxVideoBytes;
+    this.maxAudioBytes = maxAudioBytes;
   }
 
   async init() {
@@ -29,9 +30,12 @@ export class MediaStore {
 
   // Stream a request body to disk. Resolves to { file, url, mime, kind, size },
   // or rejects with an Error that has an HTTP `status`.
-  save(req) {
+  // With { voice: true } only audio is accepted (voice messages).
+  save(req, { voice = false } = {}) {
+    const limits = { image: this.maxImageBytes, video: this.maxVideoBytes, audio: this.maxAudioBytes };
+    const hardLimit = voice ? limits.audio : Math.max(limits.image, limits.video, limits.audio);
+    const refused = voice ? VOICE_ERROR : UPLOAD_ERROR;
     const declared = Number(req.headers['content-length']);
-    const hardLimit = Math.max(this.maxImageBytes, this.maxVideoBytes);
     if (Number.isFinite(declared) && declared > hardLimit) {
       return Promise.reject(httpError(413, 'File is too large'));
     }
@@ -61,12 +65,12 @@ export class MediaStore {
         size += chunk.length;
         if (!ext) {
           if (head.length < 16) head = Buffer.concat([head, chunk.subarray(0, 16)]);
-          if (head.length >= 16 || size >= 16) {
-            ext = sniff(head);
-            if (!ext) return fail(httpError(415, 'Only JPEG, PNG, GIF, WebP, MP4, MOV and WebM files are allowed'));
+          if (head.length >= 16) {
+            ext = storedExtension(sniff(head), voice);
+            if (!ext) return fail(httpError(415, refused));
           }
         }
-        const limit = ext && TYPES[ext].kind === 'image' ? this.maxImageBytes : hardLimit;
+        const limit = ext ? limitFor(TYPES[ext].kind, limits) : hardLimit;
         if (size > limit) return fail(httpError(413, 'File is too large'));
         if (!out.write(chunk)) {
           req.pause();
@@ -79,11 +83,10 @@ export class MediaStore {
 
       req.on('end', () => {
         if (failed) return;
-        if (!ext) ext = sniff(head);
-        if (!ext || size === 0) return fail(httpError(415, 'Only JPEG, PNG, GIF, WebP, MP4, MOV and WebM files are allowed'));
+        if (!ext) ext = storedExtension(sniff(head), voice);
+        if (!ext || size === 0) return fail(httpError(415, refused));
         const type = TYPES[ext];
-        const limit = type.kind === 'image' ? this.maxImageBytes : this.maxVideoBytes;
-        if (size > limit) return fail(httpError(413, 'File is too large'));
+        if (size > limitFor(type.kind, limits)) return fail(httpError(413, 'File is too large'));
         out.end(async () => {
           try {
             const file = `${id}.${ext}`;
