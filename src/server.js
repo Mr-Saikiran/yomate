@@ -13,6 +13,7 @@ import { MediaStore } from './media.js';
 import { ChatHub, cleanName, cleanRoom } from './chat.js';
 import { PushService } from './webpush.js';
 import { iceServers } from './voice.js';
+import { ASSET_LINKS } from './assetlinks.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -149,6 +150,7 @@ export async function createChatServer(config) {
     }
 
     if (req.method === 'GET' && pathname === '/healthz') return json(res, 200, { ok: true });
+    if (req.method === 'GET' && pathname === '/.well-known/assetlinks.json') return json(res, 200, ASSET_LINKS);
 
     return json(res, 404, { error: 'Not found' });
   }

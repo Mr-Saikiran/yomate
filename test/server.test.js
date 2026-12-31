@@ -68,6 +68,14 @@ test('serves the web page with security headers', async () => {
   assert.match(await res.text(), /yomate/);
 });
 
+test('serves Android asset links for the app', async () => {
+  const res = await fetch(base + '/.well-known/assetlinks.json');
+  assert.equal(res.status, 200);
+  const [link] = await res.json();
+  assert.equal(link.target.package_name, 'in.techswitch.yomate');
+  assert.match(link.target.sha256_cert_fingerprints[0], /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
+});
+
 test('text, image and video messages reach everyone in the room and are saved', async () => {
   const alice = new Client();
   const bob = new Client();

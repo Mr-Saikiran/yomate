@@ -53,6 +53,39 @@ The app installs from the website. No app store is needed. The site must be serv
 
 To get notifications, tap the bell in a room. Each room is turned on separately. You don't get notifications for your own messages, or while the app is open on screen.
 
+## Android app (APK)
+
+Download the latest APK from
+[GitHub Releases](https://github.com/Mr-Saikiran/yomate/releases/latest/download/yomate.apk)
+and open it on your phone. Android asks you to allow installs from your browser
+or file manager the first time.
+
+The app in `android/` is a Trusted Web Activity: it opens chat.techswitch.in full
+screen, with its own icon, splash screen, notifications, room links and
+"Share to Yomate" from the gallery. Updates to the website show up in the app
+straight away, so the APK only needs a new version when the Android side changes.
+
+Android shows the app without a browser bar only when
+`https://chat.techswitch.in/.well-known/assetlinks.json` lists the app's signing
+key (see `src/assetlinks.js`). Until that file is live, the app still works but
+shows a small address bar at the top.
+
+To build it yourself (JDK 17 and the Android SDK, API 36):
+
+```bash
+cd android
+cat > keystore.properties <<'KEYS'   # never commit this file or the .jks
+storeFile=/absolute/path/yomate-release.jks
+storePassword=...
+keyAlias=yomate
+keyPassword=...
+KEYS
+./gradlew assembleRelease            # app/build/outputs/apk/release/app-release.apk
+```
+
+Sign every update with the same key, or phones refuse to install it over the
+old version. If you use a new key, add its SHA-256 to `src/assetlinks.js`.
+
 ## Settings
 
 | Variable | Default | Meaning |

@@ -1,0 +1,62 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The site the app opens. Change it here if you host Yomate elsewhere.
+def siteHost = 'chat.techswitch.in'
+
+// Release signing comes from keystore.properties (never committed):
+//   storeFile=/absolute/path/yomate-release.jks
+//   storePassword=...
+//   keyAlias=yomate
+//   keyPassword=...
+def keystoreFile = rootProject.file('keystore.properties')
+def keystore = new Properties()
+if (keystoreFile.exists()) keystoreFile.withInputStream { keystore.load(it) }
+
+android {
+    namespace 'in.techswitch.yomate'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'in.techswitch.yomate'
+        minSdk 21
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+
+        manifestPlaceholders = [
+            hostName: siteHost,
+            defaultUrl: "https://${siteHost}/",
+            launcherName: 'Yomate'
+        ]
+        resValue 'string', 'providerAuthority', 'in.techswitch.yomate.fileprovider'
+    }
+
+    signingConfigs {
+        release {
+            if (keystore['storeFile']) {
+                storeFile file(keystore['storeFile'])
+                storePassword keystore['storePassword']
+                keyAlias keystore['keyAlias']
+                keyPassword keystore['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystore['storeFile']) signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.6.2'
+}

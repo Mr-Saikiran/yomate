@@ -15,6 +15,7 @@ import { TYPES, MEDIA_NAME, sniff, parseRange, storedExtension, limitFor, UPLOAD
 import { MAX_VOICE, cleanSignal, iceServers, newPeerId } from '../src/voice.js';
 import { isPushEndpoint, notificationFor } from '../src/pushrules.js';
 import { sendPush, b64urlDecode } from './webpush.js';
+import { ASSET_LINKS } from '../src/assetlinks.js';
 
 const MAX_TEXT = 4000;
 const MAX_CAPTION = 1000;
@@ -45,6 +46,7 @@ export default {
       }
       if (path === '/share-target') return new Response(null, { status: 303, headers: { Location: '/' } });
       if (path === '/healthz') return json(200, { ok: true });
+      if (path === '/.well-known/assetlinks.json') return json(200, ASSET_LINKS);
       return json(404, { error: 'Not found' });
     } catch (err) {
       console.error(err);
