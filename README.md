@@ -55,8 +55,9 @@ To get notifications, tap the bell in a room. Each room is turned on separately.
 
 ## Android app (APK)
 
-Download the latest APK from
-[GitHub Releases](https://github.com/Mr-Saikiran/yomate/releases/latest/download/yomate.apk)
+Download the APK from https://chat.techswitch.in/yomate.apk (the "Get the Android
+app" button on the home page, shown on Android phones), or from
+[GitHub](https://github.com/Mr-Saikiran/yomate/raw/claude/fervent-carson-9o5mfy/public/yomate.apk),
 and open it on your phone. Android asks you to allow installs from your browser
 or file manager the first time.
 
@@ -80,7 +81,8 @@ storePassword=...
 keyAlias=yomate
 keyPassword=...
 KEYS
-./gradlew assembleRelease            # app/build/outputs/apk/release/app-release.apk
+./gradlew assembleRelease
+cp app/build/outputs/apk/release/app-release.apk ../public/yomate.apk   # served at /yomate.apk
 ```
 
 Sign every update with the same key, or phones refuse to install it over the

@@ -28,6 +28,7 @@ const STATIC = {
   '/icons/icon-512.png': ['icons/icon-512.png', 'image/png'],
   '/icons/maskable-512.png': ['icons/maskable-512.png', 'image/png'],
   '/icons/apple-touch-icon.png': ['icons/apple-touch-icon.png', 'image/png'],
+  '/yomate.apk': ['yomate.apk', 'application/vnd.android.package-archive'],
 };
 
 const SECURITY_HEADERS = {
