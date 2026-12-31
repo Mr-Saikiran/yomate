@@ -9,6 +9,7 @@ import { loadConfig } from '../src/config.js';
 import { createChatServer } from '../src/server.js';
 
 let app;
+const PW = 'open sesame';
 let base;
 let dataDir;
 const pushed = [];
@@ -81,10 +82,10 @@ test('text, image and video messages reach everyone in the room and are saved', 
   const bob = new Client();
   await Promise.all([alice.opened, bob.opened]);
 
-  alice.send({ t: 'join', room: 'family', user: 'Alice' });
+  alice.send({ t: 'join', room: 'family', user: 'Alice', password: PW });
   const joined = await alice.next((d) => d.t === 'joined');
   assert.deepEqual(joined.messages, []);
-  bob.send({ t: 'join', room: 'family', user: 'Bob' });
+  bob.send({ t: 'join', room: 'family', user: 'Bob', password: PW });
   await bob.next((d) => d.t === 'joined');
   const presence = await alice.next((d) => d.t === 'presence' && d.online.length === 2);
   assert.deepEqual(presence.online, ['Alice', 'Bob']);
@@ -126,11 +127,14 @@ test('text, image and video messages reach everyone in the room and are saved', 
   await startApp();
   const carol = new Client();
   await carol.opened;
-  carol.send({ t: 'join', room: 'family', user: 'Carol' });
+  carol.send({ t: 'join', room: 'family', user: 'Carol', password: PW });
   const later = await carol.next((d) => d.t === 'joined');
+  assert.equal(later.created, false); // the room password survived the restart
   assert.deepEqual(later.messages.map((m) => m.kind), ['text', 'image', 'video']);
-  const res = await fetch(base + '/api/rooms/family/messages');
+  const res = await fetch(base + '/api/rooms/family/messages', { headers: { 'X-Room-Password': PW } });
   assert.equal((await res.json()).messages.length, 3);
+  assert.equal((await fetch(base + '/api/rooms/family/messages')).status, 401);
+  assert.equal((await fetch(base + '/api/rooms/family/messages', { headers: { 'X-Room-Password': 'guess' } })).status, 401);
   carol.close();
 });
 
@@ -144,7 +148,7 @@ test('uploads that are not images or videos are refused', async () => {
 test('a media message must point at an uploaded file', async () => {
   const c = new Client();
   await c.opened;
-  c.send({ t: 'join', room: 'x', user: 'Mallory' });
+  c.send({ t: 'join', room: 'x', user: 'Mallory', password: PW });
   await c.next((d) => d.t === 'joined');
   c.send({ t: 'media', url: 'https://evil.example/x.png' });
   const err = await c.next((d) => d.t === 'error');
@@ -158,7 +162,7 @@ test('older history pages load over the socket', async () => {
   for (let i = 0; i < 60; i++) await app.store.append({ room: 'busy', user: 'bot', kind: 'text', text: `n${i}` });
   const c = new Client();
   await c.opened;
-  c.send({ t: 'join', room: 'busy', user: 'Reader' });
+  c.send({ t: 'join', room: 'busy', user: 'Reader', password: PW });
   const joined = await c.next((d) => d.t === 'joined');
   assert.equal(joined.messages.length, 50);
   assert.equal(joined.hasMore, true);
@@ -170,12 +174,54 @@ test('older history pages load over the socket', async () => {
   c.close();
 });
 
+test('rooms need their password', async () => {
+  const owner = new Client();
+  await owner.opened;
+  owner.send({ t: 'join', room: 'locked', user: 'Sunny' });
+  assert.equal((await owner.next((d) => d.t === 'error')).code, 'need-password');
+  owner.send({ t: 'join', room: 'locked', user: 'Sunny', password: 'abc' });
+  assert.equal((await owner.next((d) => d.t === 'error')).code, 'need-password');
+  owner.send({ t: 'join', room: 'locked', user: 'Sunny', password: 'family-2026' });
+  const made = await owner.next((d) => d.t === 'joined');
+  assert.equal(made.created, true);
+  owner.send({ t: 'msg', text: 'private' });
+  await owner.next((d) => d.t === 'message');
+
+  const stranger = new Client();
+  await stranger.opened;
+  stranger.send({ t: 'join', room: 'locked', user: 'Stranger' });
+  assert.equal((await stranger.next((d) => d.t === 'error')).code, 'bad-password');
+  stranger.send({ t: 'join', room: 'locked', user: 'Stranger', password: 'family-2025' });
+  assert.equal((await stranger.next((d) => d.t === 'error')).code, 'bad-password');
+  // A refused socket gets nothing from the room.
+  owner.send({ t: 'msg', text: 'still private' });
+  await owner.next((d) => d.t === 'message');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(!stranger.inbox.some((d) => d.t === 'message' || d.t === 'presence'));
+
+  const friend = new Client();
+  await friend.opened;
+  friend.send({ t: 'join', room: 'locked', user: 'Friend', password: 'family-2026' });
+  const joined = await friend.next((d) => d.t === 'joined');
+  assert.equal(joined.created, false);
+  assert.deepEqual(joined.messages.map((m) => m.text), ['private', 'still private']);
+
+  // Guessing slows down after 10 wrong tries.
+  let code;
+  for (let i = 0; i < 12; i++) {
+    stranger.send({ t: 'join', room: 'locked', user: 'Stranger', password: `guess-${i}` });
+    code = (await stranger.next((d) => d.t === 'error')).code;
+  }
+  assert.equal(code, 'too-many');
+  for (const c of [owner, stranger, friend]) c.close();
+});
+
 test('bad names and rooms are refused', async () => {
   const c = new Client();
   await c.opened;
-  c.send({ t: 'join', room: '../etc', user: 'x' });
+  c.send({ t: 'join', room: '../etc', user: 'x', password: PW });
   assert.match((await c.next((d) => d.t === 'error')).error, /Room names/);
-  c.send({ t: 'join', room: 'ok', user: '   ' });
+  c.send({ t: 'join', room: 'ok', user: '   ', password: PW });
   assert.match((await c.next((d) => d.t === 'error')).error, /name/);
   c.close();
 });
@@ -196,19 +242,21 @@ test('push: subscribers in the room get a notification, the sender does not', as
   const keys = { p256dh: publicKey, auth: Buffer.alloc(16, 7).toString('base64url') };
   const post = (url, body) => fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-  for (const user of ['Dan', 'Eve']) {
-    const res = await post('/api/push/subscribe', { subscription: { endpoint: `https://fcm.googleapis.com/fcm/send/${user}`, keys }, room: 'push', user });
-    assert.equal(res.status, 201);
-  }
-  const bad = await post('/api/push/subscribe', { subscription: { endpoint: 'http://127.0.0.1:22/', keys }, room: 'push', user: 'X' });
-  assert.equal(bad.status, 400);
-  const status = await (await post('/api/push/status', { endpoint: 'https://fcm.googleapis.com/fcm/send/Eve', room: 'push' })).json();
-  assert.equal(status.subscribed, true);
-
   const c = new Client();
   await c.opened;
-  c.send({ t: 'join', room: 'push', user: 'Dan' });
+  c.send({ t: 'join', room: 'push', user: 'Dan', password: PW });
   await c.next((d) => d.t === 'joined');
+
+  for (const user of ['Dan', 'Eve']) {
+    const res = await post('/api/push/subscribe', { subscription: { endpoint: `https://fcm.googleapis.com/fcm/send/${user}`, keys }, room: 'push', user, password: PW });
+    assert.equal(res.status, 201);
+  }
+  const stranger = await post('/api/push/subscribe', { subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/Zed', keys }, room: 'push', user: 'Zed', password: 'wrong pass' });
+  assert.equal(stranger.status, 401);
+  const bad = await post('/api/push/subscribe', { subscription: { endpoint: 'http://127.0.0.1:22/', keys }, room: 'push', user: 'X', password: PW });
+  assert.equal(bad.status, 400);
+  const status = await (await post('/api/push/status', { endpoint: 'https://fcm.googleapis.com/fcm/send/Eve', room: 'push', password: PW })).json();
+  assert.equal(status.subscribed, true);
   pushed.length = 0;
   c.send({ t: 'msg', text: 'ping' });
   await c.next((d) => d.t === 'message');
@@ -239,7 +287,7 @@ test('voice messages: audio uploads are stored and sent as audio', async () => {
 
   const c = new Client();
   await c.opened;
-  c.send({ t: 'join', room: 'voicemsg', user: 'Sunny' });
+  c.send({ t: 'join', room: 'voicemsg', user: 'Sunny', password: PW });
   await c.next((d) => d.t === 'joined');
   c.send({ t: 'media', url: info.url, name: 'Voice message' });
   const msg = await c.next((d) => d.t === 'message');
@@ -257,7 +305,7 @@ test('voice chat: join, signal relay, and leave on disconnect', async () => {
   const c = new Client();
   await Promise.all([a.opened, b.opened, c.opened]);
   for (const [cl, user] of [[a, 'Sunny'], [b, 'Priya'], [c, 'Ravi']]) {
-    cl.send({ t: 'join', room: 'call', user });
+    cl.send({ t: 'join', room: 'call', user, password: PW });
     await cl.next((d) => d.t === 'joined');
   }
 

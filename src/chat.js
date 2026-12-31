@@ -1,7 +1,7 @@
 // Chat rooms: who is in which room, and what to do with each message.
 //
 // Client -> server messages (JSON over WebSocket):
-//   { t: 'join',    room, user }
+//   { t: 'join',    room, user, password }   (see src/roompass.js)
 //   { t: 'msg',     text, cid }
 //   { t: 'media',   url, name, text, cid }   (url comes from POST /api/upload)
 //   { t: 'history', before }
@@ -12,14 +12,15 @@
 // 'join'; the Cloudflare version needs it in the URL.
 //
 // Server -> client messages:
-//   { t: 'joined',   room, user, messages, hasMore, online }
+//   { t: 'joined',   room, user, messages, hasMore, online, created }
 //   { t: 'message',  message, cid }
 //   { t: 'history',  messages, hasMore }
 //   { t: 'presence', online }
 //   { t: 'typing',   user }
-//   { t: 'error',    error }
+//   { t: 'error',    error, code }   (code is set when a join is refused)
 
 import { MAX_VOICE, cleanSignal, newPeerId } from './voice.js';
+import { GuessLimiter, checkRoomPassword, verifyRoomPassword } from './roompass.js';
 
 export const ROOM_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const MAX_TEXT = 4000;
@@ -70,8 +71,10 @@ class RateLimiter {
 }
 
 export class ChatHub {
-  constructor({ store, media, pageSize = 50, onMessage = () => {} }) {
+  constructor({ store, media, keys, pageSize = 50, onMessage = () => {} }) {
     this.store = store;
+    this.keys = keys;
+    this.guesses = new GuessLimiter();
     this.media = media;
     this.onMessage = onMessage;
     this.pageSize = pageSize;
@@ -129,6 +132,15 @@ export class ChatHub {
     if (!room) return this.#send(client, { t: 'error', error: 'Room names use a-z, 0-9, - and _ (max 32)' });
     if (!user) return this.#send(client, { t: 'error', error: 'Pick a name of 1 to 32 characters' });
 
+    const check = await checkRoomPassword({
+      room,
+      password: data.password,
+      getKey: () => this.keys.get(room),
+      setKey: (record) => this.keys.setIfMissing(room, record),
+      limiter: this.guesses,
+    });
+    if (!check.ok) return this.#send(client, { t: 'error', code: check.code, error: check.error });
+
     if (client.room) this.#leave(client);
     client.room = room;
     client.user = user;
@@ -137,8 +149,13 @@ export class ChatHub {
     members.add(client);
 
     const { messages, hasMore } = await this.store.history(room, { limit: this.pageSize });
-    this.#send(client, { t: 'joined', room, user, messages, hasMore, online: this.online(room), voice: this.voiceParticipants(room) });
+    this.#send(client, { t: 'joined', room, user, messages, hasMore, online: this.online(room), voice: this.voiceParticipants(room), created: check.created });
     this.#broadcast(room, { t: 'presence', online: this.online(room) });
+  }
+
+  // For HTTP calls: does this password open this (existing) room?
+  canRead(room, password) {
+    return verifyRoomPassword({ room, password, getKey: () => this.keys.get(room), limiter: this.guesses });
   }
 
   #leave(client) {

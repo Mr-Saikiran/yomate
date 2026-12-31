@@ -47,6 +47,18 @@
           </span>
           <span class="hint">Letters, numbers, - and _.</span>
         </label>
+        <label class="field">
+          <span class="field-label">Room password</span>
+          <span class="input-wrap">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M17 9h-1V7a4 4 0 0 0-8 0v2H7a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2zm-7-2a2 2 0 0 1 4 0v2h-4zm2 10a2 2 0 1 1 0-4 2 2 0 0 1 0 4z" fill="currentColor"/></svg>
+            <input id="join-pass" name="password" type="password" minlength="4" maxlength="128" required placeholder="At least 4 characters" autocomplete="current-password" autocapitalize="none" spellcheck="false">
+            <button id="join-pass-show" type="button" class="reveal" aria-pressed="false" title="Show password">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5C6.5 5 2.7 9.1 1.5 12c1.2 2.9 5 7 10.5 7s9.3-4.1 10.5-7C21.3 9.1 17.5 5 12 5zm0 11.5a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9zm0-2.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4z" fill="currentColor"/></svg>
+              <span class="sr-only">Show password</span>
+            </button>
+          </span>
+          <span class="hint">New room? The password you type now locks it. Joining a room? Ask its owner for the password.</span>
+        </label>
         <div class="invite-box">
           <span class="invite-label">Invite link for this room</span>
           <div class="invite-row">
@@ -70,11 +82,11 @@
       <section class="guide" aria-labelledby="guide-title">
         <h2 id="guide-title">How to invite people</h2>
         <ol class="steps">
-          <li><span class="step-n">1</span><div><strong>Pick a room name.</strong> For example, Sunny types <code>sunny-family</code> as the room.</div></li>
+          <li><span class="step-n">1</span><div><strong>Create a room with a password.</strong> For example, Sunny types <code>sunny-family</code> as the room and picks a password. The first person to open a room sets its password.</div></li>
           <li><span class="step-n">2</span><div><strong>Send the invite link.</strong> Copy the link above, or tap the share button inside the chat, and send it on WhatsApp, SMS or email. Sunny's link is <code>chat.techswitch.in/#sunny-family</code>.</div></li>
-          <li><span class="step-n">3</span><div><strong>They open the link and type their name.</strong> They join the same room and can see the earlier messages, photos and videos.</div></li>
+          <li><span class="step-n">3</span><div><strong>Tell them the password.</strong> Send it separately, for example in a call or a different chat. They open the link, type their name and the password, and see the earlier messages, photos and videos.</div></li>
         </ol>
-        <p class="hint">Anyone with the link can join. For a private chat, add something hard to guess, like <code>sunny-family-7k2</code>.</p>
+        <p class="hint">Without the password, nobody can read or post in the room, even if they know its name.</p>
       </section>
     </div>
   </main>

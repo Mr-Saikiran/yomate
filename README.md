@@ -125,19 +125,22 @@ browser ──HTTPS──▶ Caddy (chat.techswitch.in, TLS) ──▶ Node app 
                                                      ├─ GET  /            web page
                                                      ├─ POST /api/upload  photo or video → data/media/
                                                      ├─ GET  /media/<id>  file, with Range support
-                                                     ├─ GET  /api/rooms/<room>/messages?before=<id>
+                                                     ├─ GET  /api/rooms/<room>/messages?before=<id>  (header X-Room-Password)
                                                      └─ WS   /ws          live chat (JSON messages)
 ```
 
 1. To send a photo or video, the browser first uploads the file to `/api/upload`. The server checks the file's first bytes to find its real type. It accepts only the formats listed above, so an SVG or HTML file is refused. The file is saved under a random name.
 2. The browser then sends `{ "t": "media", "url": "/media/<id>.jpg" }` on the WebSocket. The server checks that the file exists, saves the message in the log and sends it to everyone in the room.
-3. When someone joins a room, they get the last 50 messages. Scrolling up asks for older pages with `{ "t": "history", "before": <id> }`.
+3. Joining sends `{ "t": "join", "room", "user", "password" }`. A new room is locked with that password; an existing room refuses a wrong one. Then the person gets the last 50 messages. Scrolling up asks for older pages with `{ "t": "history", "before": <id> }`.
 
 The full message protocol is described at the top of `src/chat.js`.
 
 ## Limits
 
-- There are no accounts or passwords. Anyone who knows a room name can read it and post in it. Use room names that are hard to guess for private chats, or put the site behind a login, such as Cloudflare Access or Caddy `basic_auth`.
+- Each room has a password, set by the first person who opens it. Without it, nobody can read the room, post in it, or turn on its notifications. Only a salted PBKDF2 hash is stored (`src/roompass.js`), and wrong guesses are slowed down to about 10 a minute per room.
+- A password can't be changed or reset from the app yet. Rooms that existed before passwords were added get the password of the next person who opens them.
+- There are no user accounts: names are not checked, so anyone with the password can post under any name.
+- Uploads are not tied to a room. Photo and video links are random and can't be guessed, but anyone who gets a link can open that file.
 - Messages cannot be edited or deleted from the app.
 - It is one process with the room index in memory. That works for families, teams and small communities, not for millions of messages.
 

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 const base = (process.argv[2] || 'http://localhost:3000').replace(/\/$/, '');
 const room = `smoke-${Date.now().toString(36)}`;
 const headers = { Origin: base };
+const password = `pw-${Math.random().toString(36).slice(2)}`;
 
 function client(user) {
   const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/ws?room=${room}`);
@@ -25,7 +26,7 @@ function client(user) {
     });
   };
   const opened = new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
-  return { ws, next, send: (o) => ws.send(JSON.stringify(o)), join: async () => (await opened, ws.send(JSON.stringify({ t: 'join', room, user })), next((d) => d.t === 'joined')) };
+  return { ws, next, send: (o) => ws.send(JSON.stringify(o)), join: async () => (await opened, ws.send(JSON.stringify({ t: 'join', room, user, password })), next((d) => d.t === 'joined')) };
 }
 
 const step = async (name, fn) => {
@@ -90,9 +91,19 @@ await step('history is saved', async () => {
   const c = client('SmokeC');
   const joined = await c.join();
   assert.deepEqual(joined.messages.map((m) => m.kind), ['text', 'image', 'video']);
-  const res = await (await fetch(`${base}/api/rooms/${room}/messages`)).json();
+  const res = await (await fetch(`${base}/api/rooms/${room}/messages`, { headers: { 'X-Room-Password': password } })).json();
   assert.equal(res.messages.length, 3);
   c.ws.close();
+});
+
+await step('room is locked to its password', async () => {
+  assert.equal((await fetch(`${base}/api/rooms/${room}/messages`)).status, 401);
+  const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/ws?room=${room}`);
+  await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
+  const reply = new Promise((resolve) => (ws.onmessage = (e) => resolve(JSON.parse(e.data))));
+  ws.send(JSON.stringify({ t: 'join', room, user: 'Stranger', password: 'not-the-password' }));
+  assert.equal((await reply).code, 'bad-password');
+  ws.close();
 });
 
 await step('push key is available', async () => {

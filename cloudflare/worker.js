@@ -16,6 +16,7 @@ import { MAX_VOICE, cleanSignal, iceServers, newPeerId } from '../src/voice.js';
 import { isPushEndpoint, notificationFor } from '../src/pushrules.js';
 import { sendPush, b64urlDecode } from './webpush.js';
 import { ASSET_LINKS } from '../src/assetlinks.js';
+import { GuessLimiter, checkRoomPassword, verifyRoomPassword } from '../src/roompass.js';
 
 const MAX_TEXT = 4000;
 const MAX_CAPTION = 1000;
@@ -40,6 +41,7 @@ export default {
       if (history && request.method === 'GET') {
         const room = cleanRoom(decodeURIComponent(history[1]));
         if (!room) return json(400, { error: 'Bad room name' });
+        if (!(await roomStub(env, room).authorized(room, request.headers.get('X-Room-Password')))) return json(401, { error: 'Wrong room password' });
         const before = Number(url.searchParams.get('before')) || 0;
         const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || PAGE));
         return json(200, await roomStub(env, room).history(room, before, limit));
@@ -82,6 +84,7 @@ async function pushApi(request, env, action) {
     return json(200, { ok: true });
   }
   if (!room) return json(400, { error: 'Bad room name' });
+  if (!(await roomStub(env, room).authorized(room, body.password))) return json(401, { error: 'Wrong room password' });
   if (action === 'status') return json(200, { subscribed: await roomStub(env, room).isSubscribed(String(body.endpoint || '')) });
   if (action === 'subscribe') {
     const user = cleanName(body.user);
@@ -314,6 +317,13 @@ export class ChatRoom extends DurableObject {
       text TEXT NOT NULL DEFAULT '',
       media TEXT
     )`);
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS room_key (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      salt TEXT NOT NULL,
+      hash TEXT NOT NULL,
+      iterations INTEGER NOT NULL
+    )`);
+    this.guesses = new GuessLimiter();
     this.sql.exec(`CREATE TABLE IF NOT EXISTS push_subs (
       endpoint TEXT PRIMARY KEY,
       p256dh TEXT NOT NULL,
@@ -425,10 +435,18 @@ export class ChatRoom extends DurableObject {
     if (!room) return this.send(ws, { t: 'error', error: 'Room names use a-z, 0-9, - and _ (max 32)' });
     if (!user) return this.send(ws, { t: 'error', error: 'Pick a name of 1 to 32 characters' });
     if (room !== info.room) return this.send(ws, { t: 'error', error: 'Reconnect to switch rooms' });
+    const check = await checkRoomPassword({
+      room,
+      password: data.password,
+      getKey: () => this.roomKey(),
+      setKey: (record) => this.setRoomKey(record),
+      limiter: this.guesses,
+    });
+    if (!check.ok) return this.send(ws, { t: 'error', code: check.code, error: check.error });
     ws.serializeAttachment({ ...info, room, user });
     const { messages, hasMore } = this.history(room, 0, PAGE);
     const online = this.online();
-    this.send(ws, { t: 'joined', room, user, messages, hasMore, online, voice: this.voiceParticipants() });
+    this.send(ws, { t: 'joined', room, user, messages, hasMore, online, voice: this.voiceParticipants(), created: check.created });
     this.broadcast({ t: 'presence', online });
   }
 
@@ -475,6 +493,23 @@ export class ChatRoom extends DurableObject {
     if (now - state.lastTyping < 2000) return;
     state.lastTyping = now;
     this.broadcast({ t: 'typing', user: info.user }, ws);
+  }
+
+  // ---- room password (see src/roompass.js)
+
+  roomKey() {
+    return this.sql.exec('SELECT salt, hash, iterations FROM room_key WHERE id = 1').toArray()[0] || null;
+  }
+
+  setRoomKey(record) {
+    this.sql.exec('INSERT OR IGNORE INTO room_key (id, salt, hash, iterations) VALUES (1, ?, ?, ?)', record.salt, record.hash, record.iterations);
+    const stored = this.roomKey();
+    return stored.hash === record.hash && stored.salt === record.salt ? record : stored;
+  }
+
+  // RPC: does this password open the room? Never creates one.
+  authorized(room, password) {
+    return verifyRoomPassword({ room, password, getKey: () => this.roomKey(), limiter: this.guesses });
   }
 
   // ---- storage (also called over RPC by the Worker)

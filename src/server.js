@@ -14,6 +14,7 @@ import { ChatHub, cleanName, cleanRoom } from './chat.js';
 import { PushService } from './webpush.js';
 import { iceServers } from './voice.js';
 import { ASSET_LINKS } from './assetlinks.js';
+import { RoomKeys } from './roomkeys.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -44,7 +45,8 @@ export async function createChatServer(config) {
   const store = await new MessageStore(config.dataDir).open();
   const media = await new MediaStore(path.join(config.dataDir, 'media'), config).init();
   const push = await new PushService(config.dataDir, { subject: config.vapidSubject, send: config.pushSend }).init();
-  const hub = new ChatHub({ store, media, pageSize: config.historyPageSize, onMessage: (m) => push.notify(m) });
+  const keys = new RoomKeys(config.dataDir);
+  const hub = new ChatHub({ store, media, keys, pageSize: config.historyPageSize, onMessage: (m) => push.notify(m) });
   const uploadLimits = new Map(); // ip -> { count, resetAt }
 
   const clientIp = (req) => {
@@ -100,14 +102,11 @@ export async function createChatServer(config) {
       }
     }
 
-    if (req.method === 'GET' && pathname === '/api/rooms') {
-      return json(res, 200, { rooms: store.roomList().map((r) => ({ ...r, online: hub.online(r.name).length })) });
-    }
-
     const historyMatch = /^\/api\/rooms\/([^/]+)\/messages$/.exec(pathname);
     if (req.method === 'GET' && historyMatch) {
       const room = cleanRoom(decodeURIComponent(historyMatch[1]));
       if (!room) return json(res, 400, { error: 'Bad room name' });
+      if (!(await hub.canRead(room, req.headers['x-room-password']))) return json(res, 401, { error: 'Wrong room password' });
       const before = Number(url.searchParams.get('before')) || Infinity;
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || config.historyPageSize));
       return json(res, 200, await store.history(room, { before, limit }));
@@ -133,6 +132,7 @@ export async function createChatServer(config) {
         return json(res, 200, { ok: true });
       }
       if (!room) return json(res, 400, { error: 'Bad room name' });
+      if (!(await hub.canRead(room, body.password))) return json(res, 401, { error: 'Wrong room password' });
       if (pathname === '/api/push/status') {
         return json(res, 200, { subscribed: push.isSubscribed(body.endpoint, room) });
       }

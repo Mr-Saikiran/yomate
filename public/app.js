@@ -7,6 +7,7 @@ const els = {
   joinForm: $('join-form'),
   joinName: $('join-name'),
   joinRoom: $('join-room'),
+  joinPass: $('join-pass'),
   joinError: $('join-error'),
   chatScreen: $('chat-screen'),
   roomTitle: $('room-title'),
@@ -36,6 +37,7 @@ const state = {
   ws: null,
   user: localStorage.getItem('yomate.name') || '',
   room: '',
+  password: '',
   joined: false,
   retry: 0,
   retryTimer: null,
@@ -60,7 +62,29 @@ els.joinForm.addEventListener('submit', (e) => {
   const room = els.joinRoom.value.trim().toLowerCase();
   if (!name || name.length > 32) return showJoinError('Pick a name of 1 to 32 characters.');
   if (!ROOM_RE.test(room)) return showJoinError('Room names use a-z, 0-9, - and _ (max 32).');
-  start(name, room);
+  const password = els.joinPass.value;
+  if ([...password].length < 4 || password.length > 128) return showJoinError('Room passwords are 4 to 128 characters.');
+  start(name, room, password);
+});
+
+// Passwords are remembered per room on this device, so reconnects and the
+// next visit go straight in. "Switch room" from the chat forgets nothing;
+// a refused password is forgotten.
+const passKey = (room) => `yomate.pass.${room}`;
+const savedPassword = (room) => localStorage.getItem(passKey(room)) || '';
+
+function fillSavedPassword() {
+  const room = els.joinRoom.value.trim().toLowerCase();
+  els.joinPass.value = ROOM_RE.test(room) ? savedPassword(room) : '';
+}
+els.joinRoom.addEventListener('change', fillSavedPassword);
+
+$('join-pass-show').addEventListener('click', (e) => {
+  const btn = e.currentTarget;
+  const show = els.joinPass.type === 'password';
+  els.joinPass.type = show ? 'text' : 'password';
+  btn.setAttribute('aria-pressed', String(show));
+  btn.title = show ? 'Hide password' : 'Show password';
 });
 
 function showJoinError(text) {
@@ -68,9 +92,10 @@ function showJoinError(text) {
   els.joinError.hidden = false;
 }
 
-function start(name, room) {
+function start(name, room, password) {
   state.user = name;
   state.room = room;
+  state.password = password;
   localStorage.setItem('yomate.name', name);
   localStorage.setItem('yomate.room', room);
   history.replaceState(null, '', `#${room}`);
@@ -113,7 +138,14 @@ window.addEventListener('hashchange', () => {
   const room = decodeURIComponent(location.hash.slice(1)).toLowerCase();
   if (ROOM_RE.test(room) && room !== state.room && state.user) {
     disconnect();
-    start(state.user, room);
+    const password = savedPassword(room);
+    if (password) return start(state.user, room, password);
+    // A new room link: ask for its password.
+    els.leave.click();
+    els.joinRoom.value = room;
+    updateJoinLink();
+    els.joinPass.value = '';
+    els.joinPass.focus();
   }
 });
 
@@ -127,7 +159,7 @@ function connect() {
 
   ws.onopen = () => {
     state.retry = 0;
-    send({ t: 'join', room: state.room, user: state.user });
+    send({ t: 'join', room: state.room, user: state.user, password: state.password });
   };
   ws.onmessage = (e) => {
     let data;
@@ -169,6 +201,8 @@ function handle(data) {
     case 'joined':
       state.joined = true;
       setStatus('');
+      localStorage.setItem(passKey(state.room), state.password);
+      if (data.created) toast('Room created and locked with your password. Share the link, and tell people the password separately.');
       onJoined(data);
       break;
     case 'message':
@@ -200,7 +234,15 @@ function handle(data) {
     case 'error':
       if (!state.joined) {
         // A join was refused: go back to the join form.
+        const room = state.room;
         els.leave.click();
+        els.joinRoom.value = room;
+        updateJoinLink();
+        if (data.code === 'bad-password' || data.code === 'need-password') {
+          localStorage.removeItem(passKey(room));
+          els.joinPass.value = '';
+          els.joinPass.focus();
+        }
         showJoinError(data.error);
       } else {
         toast(data.error);
@@ -697,7 +739,7 @@ async function shareInvite(room) {
   const coarse = matchMedia('(pointer: coarse)').matches;
   if (navigator.share && coarse) {
     try {
-      await navigator.share({ title: `Join #${room} on Yomate`, text: `Chat with me in #${room} on Yomate`, url });
+      await navigator.share({ title: `Join #${room} on Yomate`, text: `Chat with me in #${room} on Yomate. Ask me for the room password.`, url });
       return;
     } catch (err) {
       if (err.name === 'AbortError') return;
@@ -705,7 +747,7 @@ async function shareInvite(room) {
   }
   try {
     await navigator.clipboard.writeText(url);
-    toast('Invite link copied. Paste it in WhatsApp, SMS or email.');
+    toast('Invite link copied. Send it on WhatsApp, SMS or email, and tell people the password separately.');
   } catch {
     toast(url);
   }
@@ -799,7 +841,7 @@ async function refreshNotifyButton() {
   try {
     const sub = await currentSubscription();
     if (sub && state.room && Notification.permission === 'granted') {
-      const res = await postJson('/api/push/status', { endpoint: sub.endpoint, room: state.room });
+      const res = await postJson('/api/push/status', { endpoint: sub.endpoint, room: state.room, password: state.password });
       on = Boolean(res.subscribed);
     }
   } catch {}
@@ -836,7 +878,7 @@ notifyBtn.addEventListener('click', async () => {
       const { publicKey } = await (await fetch('/api/push/key')).json();
       sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlToBytes(publicKey) });
     }
-    const res = await postJson('/api/push/subscribe', { subscription: sub.toJSON(), room: state.room, user: state.user });
+    const res = await postJson('/api/push/subscribe', { subscription: sub.toJSON(), room: state.room, user: state.user, password: state.password });
     if (res.error) throw new Error(res.error);
     setNotifyState(true);
     toast(`You'll get a notification for new messages in #${state.room}.`);
@@ -1242,9 +1284,10 @@ const savedRoom = localStorage.getItem('yomate.room') || '';
 const firstRoom = ROOM_RE.test(roomFromHash) ? roomFromHash : ROOM_RE.test(savedRoom) ? savedRoom : '';
 if (firstRoom) els.joinRoom.value = firstRoom;
 updateJoinLink();
+fillSavedPassword();
 els.joinName.value = state.user;
-if (state.user && firstRoom) {
-  start(state.user, firstRoom);
+if (state.user && firstRoom && els.joinPass.value) {
+  start(state.user, firstRoom, els.joinPass.value);
 } else {
-  (state.user ? els.joinRoom : els.joinName).focus();
+  (!state.user ? els.joinName : firstRoom ? els.joinPass : els.joinRoom).focus();
 }
