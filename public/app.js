@@ -78,6 +78,9 @@ function start(name, room) {
   els.joinScreen.hidden = true;
   els.chatScreen.hidden = false;
   els.roomTitle.textContent = `#${room}`;
+  const roomAvatar = $('room-avatar');
+  roomAvatar.textContent = room.replace(/[^a-z0-9]/g, '').slice(0, 1) || '#';
+  roomAvatar.style.setProperty('--hue', hueFor(room));
   document.title = `#${room} · Yomate`;
   resetMessages();
   connect();
@@ -297,6 +300,7 @@ function onOlder(data) {
   if (firstExisting && firstExisting.dataset.user === prev.user && firstExisting.dataset.day === prev.day) {
     firstExisting.classList.remove('first');
     firstExisting.querySelector('.who')?.remove();
+    firstExisting.querySelector('.avatar')?.remove();
   }
   els.loadMore.after(frag);
   els.messages.scrollTop += els.messages.scrollHeight - before;
@@ -345,7 +349,8 @@ function renderMessage(m, prev) {
   const first = !prev || prev.user !== m.user || prev.day !== day;
 
   const wrap = document.createElement('div');
-  wrap.className = `msg${mine ? ' mine' : ''}${first ? ' first' : ''}`;
+  wrap.className = `msg${mine ? ' mine' : ' theirs'}${first ? ' first' : ''}`;
+  wrap.style.setProperty('--hue', hueFor(m.user));
   wrap.dataset.id = m.id;
   wrap.dataset.user = m.user;
   wrap.dataset.day = day;
@@ -354,7 +359,11 @@ function renderMessage(m, prev) {
     const who = document.createElement('div');
     who.className = 'who';
     who.textContent = m.user;
-    wrap.append(who);
+    const avatar = document.createElement('span');
+    avatar.className = 'avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.textContent = initials(m.user);
+    wrap.append(who, avatar);
   }
 
   const bubble = document.createElement('div');
@@ -502,7 +511,8 @@ function autosize() {
 els.composer.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (state.sending) return;
-  if (rec.recorder) return finishRecording(true);
+  if (rec.phase === 'recording') return stopRecording(); // stop first, then review
+  if (rec.phase === 'review') return sendRecording();
   const text = els.text.value.trim();
   if (!text && !state.pending.length) return;
   if (!state.joined) return toast('Not connected yet. Try again in a moment.');
@@ -874,8 +884,9 @@ async function takeSharedFiles() {
 }
 
 // ---------- voice messages ----------
+// Tap the mic to record, tap stop to listen back, then Send or Delete.
 
-const rec = { recorder: null, stream: null, chunks: [], started: 0, timer: null, send: false };
+const rec = { phase: 'idle', recorder: null, stream: null, chunks: [], started: 0, timer: null, file: null, url: null, discard: false };
 const micBtn = $('mic');
 const recBar = $('rec-bar');
 
@@ -887,10 +898,11 @@ function pickAudioType() {
   return '';
 }
 
-micBtn.addEventListener('click', () => (rec.recorder ? finishRecording(true) : startRecording()));
-$('rec-cancel').addEventListener('click', () => cancelRecording());
+micBtn.addEventListener('click', () => (rec.phase === 'recording' ? stopRecording() : startRecording()));
+$('rec-delete').addEventListener('click', () => cancelRecording());
 
 async function startRecording() {
+  if (rec.phase !== 'idle') return;
   if (!state.joined) return toast('Not connected yet. Try again in a moment.');
   const type = pickAudioType();
   if (type === null || !navigator.mediaDevices?.getUserMedia) return toast('This browser cannot record audio.');
@@ -899,6 +911,8 @@ async function startRecording() {
   } catch {
     return toast('Microphone access was blocked. Allow it in your browser settings for this site.');
   }
+  rec.phase = 'recording';
+  rec.discard = false;
   rec.chunks = [];
   rec.recorder = new MediaRecorder(rec.stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : undefined);
   rec.recorder.ondataavailable = (e) => e.data.size && rec.chunks.push(e.data);
@@ -908,50 +922,87 @@ async function startRecording() {
   rec.timer = setInterval(updateRecTime, 250);
   updateRecTime();
   els.text.hidden = true;
+  els.composer.classList.add('rec-mode');
   recBar.hidden = false;
+  $('rec-live').hidden = false;
+  $('rec-review').hidden = true;
   micBtn.classList.add('recording');
-  micBtn.title = 'Stop and send';
+  micBtn.title = 'Stop and listen';
 }
 
 function updateRecTime() {
   const secs = Math.floor((Date.now() - rec.started) / 1000);
   $('rec-time').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
-  if (secs >= 300) finishRecording(true); // 5 minutes at most
+  if (secs >= 300) stopRecording(); // 5 minutes at most
 }
 
-function finishRecording(sendIt) {
-  if (!rec.recorder) return;
-  rec.send = sendIt;
+function stopRecording() {
+  if (rec.phase !== 'recording') return;
   if (rec.recorder.state !== 'inactive') rec.recorder.stop();
   else onRecordingStopped();
 }
 
+// Delete: throws away a recording in progress or one being reviewed.
 function cancelRecording() {
-  finishRecording(false);
+  if (rec.phase === 'recording') {
+    rec.discard = true;
+    stopRecording();
+  } else if (rec.phase === 'review') {
+    resetRecorder();
+  }
 }
 
-async function onRecordingStopped() {
+function resetRecorder() {
+  clearInterval(rec.timer);
+  rec.stream?.getTracks().forEach((t) => t.stop());
+  if (rec.url) URL.revokeObjectURL(rec.url);
+  Object.assign(rec, { phase: 'idle', recorder: null, stream: null, chunks: [], file: null, url: null });
+  $('rec-review').replaceChildren();
+  els.composer.classList.remove('rec-mode');
+  els.text.hidden = false;
+  recBar.hidden = true;
+  micBtn.hidden = false;
+  micBtn.classList.remove('recording');
+  micBtn.title = 'Record a voice message';
+}
+
+function onRecordingStopped() {
   const recorder = rec.recorder;
   clearInterval(rec.timer);
   rec.stream?.getTracks().forEach((t) => t.stop());
-  rec.recorder = null;
   rec.stream = null;
-  els.text.hidden = false;
-  recBar.hidden = true;
-  micBtn.classList.remove('recording');
-  micBtn.title = 'Record a voice message';
   const duration = (Date.now() - rec.started) / 1000;
-  if (!rec.send || !recorder) return;
-  if (duration < 0.7) return toast('Too short. Tap the mic, speak, then tap send.');
+  if (rec.discard || !recorder) return resetRecorder();
+  if (duration < 0.7) {
+    resetRecorder();
+    return toast('Too short. Tap the mic, speak, then tap stop.');
+  }
   const type = (recorder.mimeType || rec.chunks[0]?.type || 'audio/webm').split(';')[0];
   const blob = new Blob(rec.chunks, { type });
   const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
-  const file = new File([blob], `voice-message.${ext}`, { type });
+  rec.file = new File([blob], `voice-message.${ext}`, { type });
+  rec.url = URL.createObjectURL(blob);
+  rec.phase = 'review';
+  // Review: play it back, then Send or Delete.
+  $('rec-live').hidden = true;
+  const review = $('rec-review');
+  review.replaceChildren(voicePlayer(rec.url));
+  review.hidden = false;
+  micBtn.hidden = true;
+  micBtn.classList.remove('recording');
+  els.send.title = 'Send voice message';
+}
+
+async function sendRecording() {
+  if (rec.phase !== 'review' || !rec.file) return;
+  const file = rec.file;
   state.sending = true;
   els.send.disabled = true;
   try {
     const result = await upload({ file }, { voiceMessage: true });
     send({ t: 'media', url: result.url, name: 'Voice message', cid: cid() });
+    resetRecorder();
+    els.send.title = 'Send';
   } catch (err) {
     toast(`Voice message not sent: ${err.message}`);
   } finally {
@@ -1159,6 +1210,27 @@ function renderVoice() {
 window.addEventListener('pagehide', () => {
   if (voice.wanted) send({ t: 'voice-leave' });
 });
+
+// ---------- look ----------
+
+// A stable colour for each name, so people are easy to tell apart.
+function hueFor(name) {
+  let h = 0;
+  for (const ch of String(name)) h = (h * 31 + ch.codePointAt(0)) % 360;
+  return h;
+}
+
+function initials(name) {
+  const parts = String(name).trim().split(/\s+/).filter(Boolean);
+  const letters = parts.length > 1 ? [parts[0], parts[parts.length - 1]] : [parts[0] || '?'];
+  return letters.map((p) => [...p][0]).join('').toUpperCase();
+}
+
+// Offer the Android app on Android phones, unless we are already inside it.
+{
+  const inApp = standalone || document.referrer.startsWith('android-app://');
+  if (/Android/i.test(navigator.userAgent) && !inApp) $('android-download').hidden = false;
+}
 
 // ---------- start (last, so everything above is defined) ----------
 
